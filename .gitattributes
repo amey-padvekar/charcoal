@@ -1,1 +1,2 @@
 *.replay binary
+games/chase/tests/golden/*.checksum* text eol=lf
