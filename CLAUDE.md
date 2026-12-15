@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-Planning only. No code, no `Cargo.toml`, no commits yet. The repo holds design documents:
+M1 in progress. Code so far: `crates/charcoal-core` (fixed tick, PCG32 RNG, FNV-1a checksum, `InputFrame`, replay format, `Simulation` trait). Planned next: `charcoal-platform` (winit), `charcoal-renderer` (wgpu), `games/chase` (toy sim, then the game), and a cross-platform golden replay test. Design documents:
 
 - `docs/ARCHITECTURE.md` — Charcoal Engine architecture reference (the most game-specific and most recent plan).
 - `docs/TECHNICAL_SPEC.md` — post-MVP vision of the general engine (originally named "Ember Engine"); superseded sections are marked.
@@ -18,7 +18,24 @@ Planning only. No code, no `Cargo.toml`, no commits yet. The repo holds design d
 
 ## Commands
 
-None yet. Once the Cargo workspace exists, standards from `docs/ARCHITECTURE.md` §12 apply: `cargo fmt`, `cargo clippy`, `cargo test` (single test: `cargo test -p <crate> <test_name>`). Commit `Cargo.lock`; pin crate versions in the workspace.
+Toolchain is pinned in `rust-toolchain.toml` (1.97.1, minimal profile); rustup installs it on first use. CI (`.github/workflows/ci.yml`) runs the same three checks on `windows-latest` and `macos-latest` (x86-64 and ARM64, for cross-platform determinism).
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo test -p charcoal-core <test_name>   # single test
+```
+
+Commit `Cargo.lock`. Add dependencies in the crate that needs them, with a reason (`docs/AGENTS.md` §3).
+
+## Determinism conventions (in code)
+
+- Simulation code implements `charcoal_core::Simulation`; `run_replay` gives per-tick checksums.
+- Randomness only from `Pcg32` held in sim state. Checksums only through `Checksum` (FNV-1a, explicit little-endian), never `std::hash::DefaultHasher`.
+- Input enters the sim only as `InputFrame` (axes quantized to `i8`).
+- `FixedClock` decides how many ticks run per frame; the sim never sees frame time.
+- Workspace lint `clippy::iter_over_hash_type` flags hash-map iteration.
 
 ## Planned architecture (big picture)
 

@@ -1,0 +1,10 @@
+[package]
+name = "charcoal-core"
+description = "Charcoal engine core: fixed tick, RNG, checksums, inputs and replays."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
