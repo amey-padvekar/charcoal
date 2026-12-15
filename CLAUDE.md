@@ -1,0 +1,60 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Current state
+
+Planning only. No code, no `Cargo.toml`, no commits yet. The repo holds design documents:
+
+- `docs/ARCHITECTURE.md` — Charcoal Engine architecture reference (the most game-specific and most recent plan).
+- `docs/TECHNICAL_SPEC.md` — post-MVP vision of the general engine (originally named "Ember Engine"); superseded sections are marked.
+- `docs/README.md` — overview and status. `docs/AGENTS.md` — rules for agents and contributors; follow them.
+- `docs/adr/` — accepted architecture decisions.
+- `docs/TS_ENGINE_LOOK.md` — how the existing TypeScript Charcoal engine (private repo `amey-padvekar/charcoal-engine-ts`) renders its ASCII/glyph look; the target look, as a spec.
+
+**Precedence:** `docs/adr/0001-resolve-doc-conflicts.md` is accepted and wins over older text. `docs/ARCHITECTURE.md` governs scope and the MVP, `docs/TS_ENGINE_LOOK.md` governs the look, `docs/TECHNICAL_SPEC.md` is the post-MVP vision. Key decisions: rollback multiplayer in scope from M1; MVP is the chase-tag game; glyph look (gated at M2); Windows + macOS with cross-play; compact `SimState` outside the ECS with Rapier static-only; no scripting language. If docs still disagree, flag it; do not resolve silently.
+
+**Fresh start.** Write all code new in this repo. Do not copy or port code from the TypeScript engine, `../charcoal-rs-spike`, `../charcoal-engine` or any other sibling dir. `docs/TS_ENGINE_LOOK.md` is a behaviour spec for the look, not a source to translate.
+
+## Commands
+
+None yet. Once the Cargo workspace exists, standards from `docs/ARCHITECTURE.md` §12 apply: `cargo fmt`, `cargo clippy`, `cargo test` (single test: `cargo test -p <crate> <test_name>`). Commit `Cargo.lock`; pin crate versions in the workspace.
+
+## Planned architecture (big picture)
+
+Rust, 2D + 3D, with a visual editor. Stack: `wgpu`, `winit`, `bevy_ecs`, `glam`, `rapier2d`/`rapier3d`, `kira`, `egui` + `egui_dock`, `serde` + `ron`, `uuid`, `tracing`. Shaders in WGSL. Verify dependency versions when adding them.
+
+Three products in one Cargo workspace (`docs/ARCHITECTURE.md` §5):
+- **Runtime** — `crates/charcoal-*` (core, platform, math, ecs, scene, renderer, physics, audio, animation, input, assets, ui, debug, network, runtime, api).
+- **Editor** — `editor/charcoal-editor*`.
+- **Tools** — `tools/` (CLI, asset importer, shader compiler, packager).
+
+Layering: Core → Runtime subsystems → `charcoal-api` (small public surface for game code) → Editor / Game client. The dependency table in `docs/ARCHITECTURE.md` §5.1 is the rule set; consult it before adding a crate dependency.
+
+### Target game drives priorities
+
+Charcoal exists to ship one game first: a 3D isometric parkour chase-tag game (`docs/ARCHITECTURE.md` §1.4). Consequences:
+- **Determinism from M1.** Fixed 60 Hz tick, seeded RNG, no wall-clock time or unordered iteration in gameplay, Rapier `enhanced-determinism`. Rollback netcode (GGRS-style) sits on top. Retrofitting determinism is called out as the most expensive possible mistake.
+- Custom kinematic character controller on Rapier queries; hand-bone hit volumes checked every fixed step.
+- Orthographic isometric camera with occlusion fade and height cues.
+- Match rules belong in game code on the public API, never in the engine.
+- Deferred for the first game: 2D pipeline, tilemaps, streaming, full dockable editor. No scripting language: Lua is dropped, gameplay is Rust (ADR-0001 D8).
+
+Build order and first-sprint definition of done: `docs/ARCHITECTURE.md` §11.1–11.2 (window + clear frame on Windows and macOS, fixed tick with render interpolation, an input recording made on one platform replaying on the other with identical per-tick checksums).
+
+### Rendering look
+
+The renderer targets the glyph look specified there: a 3D scene rendered to a small off-screen target, then converted by full-screen passes into a grid of coloured glyphs from a font atlas. Implement it new in wgpu from the spec. Build headless cell-grid snapshot tests early. Details: `docs/TS_ENGINE_LOOK.md`.
+
+## Rules (from `docs/AGENTS.md` and `docs/ARCHITECTURE.md`)
+
+- Code is authoritative for what exists; specs describe intent. On disagreement, explain the discrepancy instead of rewriting architecture.
+- Runtime crates never depend on editor crates. No circular crate deps. Platform-specific code stays behind platform abstractions.
+- Third-party types stay out of public APIs (game code uses `charcoal_physics::RigidBody`, never `rapier3d::RigidBody`).
+- Gameplay/scene code never touches GPU resources. The renderer gets an extracted per-frame snapshot (separate render world).
+- Editor-only state (selection, panels, undo) stays out of serialized runtime state.
+- Persistent asset identity is UUID / typed `Handle<T>`, never absolute paths. Serialized formats are versioned; never serialize raw memory layouts.
+- No blocking I/O or asset imports in the frame loop.
+- No custom ECS, physics solver or GPU backend. Do not swap a chosen technology without explaining the trade-off and getting approval.
+- Explain why before adding any new dependency.
+- Completion report: what changed and why, files/crates changed, commands actually run with outcomes, known limitations, follow-ups. Never claim cross-platform, production-ready or performant from compiling a small example.
