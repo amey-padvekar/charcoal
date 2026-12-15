@@ -1,0 +1,229 @@
+//! Charcoal platform layer: one window, the event loop and keyboard state.
+//!
+//! winit types stay inside this crate (AGENTS.md §3). Other crates get a
+//! [`Window`] that implements the `raw-window-handle` traits, so the
+//! renderer can draw to it without depending on winit.
+
+use std::error::Error;
+use std::sync::Arc;
+
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::WindowId;
+
+pub struct WindowConfig {
+    pub title: String,
+    /// Logical (DPI-independent) size.
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A handle to the game window. Cheap to clone.
+#[derive(Clone, Debug)]
+pub struct Window(Arc<winit::window::Window>);
+
+impl Window {
+    /// Drawable size in physical pixels.
+    pub fn size(&self) -> (u32, u32) {
+        let s = self.0.inner_size();
+        (s.width, s.height)
+    }
+}
+
+impl HasWindowHandle for Window {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.0.window_handle()
+    }
+}
+
+impl HasDisplayHandle for Window {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.0.display_handle()
+    }
+}
+
+/// Keys the engine tracks. Physical positions, so WASD works on any layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    W,
+    A,
+    S,
+    D,
+    Up,
+    Down,
+    Left,
+    Right,
+    ShiftLeft,
+    ShiftRight,
+    Space,
+    Escape,
+}
+
+impl Key {
+    fn from_code(code: KeyCode) -> Option<Self> {
+        Some(match code {
+            KeyCode::KeyW => Key::W,
+            KeyCode::KeyA => Key::A,
+            KeyCode::KeyS => Key::S,
+            KeyCode::KeyD => Key::D,
+            KeyCode::ArrowUp => Key::Up,
+            KeyCode::ArrowDown => Key::Down,
+            KeyCode::ArrowLeft => Key::Left,
+            KeyCode::ArrowRight => Key::Right,
+            KeyCode::ShiftLeft => Key::ShiftLeft,
+            KeyCode::ShiftRight => Key::ShiftRight,
+            KeyCode::Space => Key::Space,
+            KeyCode::Escape => Key::Escape,
+            _ => return None,
+        })
+    }
+
+    fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
+/// Which tracked keys are held right now.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Keyboard {
+    down: u32,
+}
+
+impl Keyboard {
+    pub fn is_down(&self, key: Key) -> bool {
+        self.down & key.bit() != 0
+    }
+
+    fn set(&mut self, key: Key, down: bool) {
+        if down {
+            self.down |= key.bit();
+        } else {
+            self.down &= !key.bit();
+        }
+    }
+}
+
+/// Whether the app wants to keep running after a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Continue,
+    Exit,
+}
+
+/// What a game implements to run on the platform layer.
+pub trait App {
+    /// Called once, when the window exists.
+    fn start(&mut self, window: Window) -> Result<(), Box<dyn Error>>;
+    /// Drawable size changed, in physical pixels. May be 0 when minimized.
+    fn resized(&mut self, width: u32, height: u32);
+    /// Called once per displayed frame.
+    fn frame(&mut self, keys: &Keyboard) -> Flow;
+}
+
+/// Opens the window and runs `app` until it exits or the window closes.
+pub fn run(config: WindowConfig, app: impl App) -> Result<(), Box<dyn Error>> {
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut runner = Runner {
+        config,
+        app,
+        window: None,
+        keys: Keyboard::default(),
+        error: None,
+    };
+    event_loop.run_app(&mut runner)?;
+    tracing::info!("event loop finished");
+    match runner.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+struct Runner<A> {
+    config: WindowConfig,
+    app: A,
+    window: Option<Window>,
+    keys: Keyboard,
+    error: Option<Box<dyn Error>>,
+}
+
+impl<A: App> ApplicationHandler for Runner<A> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = winit::window::Window::default_attributes()
+            .with_title(self.config.title.clone())
+            .with_inner_size(LogicalSize::new(self.config.width, self.config.height));
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Window(Arc::new(w)),
+            Err(e) => {
+                self.error = Some(e.into());
+                event_loop.exit();
+                return;
+            }
+        };
+        let (w, h) = window.size();
+        tracing::info!(width = w, height = h, "window created");
+        if let Err(e) = self.app.start(window.clone()) {
+            self.error = Some(e);
+            event_loop.exit();
+            return;
+        }
+        self.window = Some(window);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => self.app.resized(size.width, size.height),
+            // Released keys are missed while unfocused; drop them so nothing sticks.
+            WindowEvent::Focused(false) => self.keys = Keyboard::default(),
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(code),
+                        state,
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(key) = Key::from_code(code) {
+                    self.keys.set(key, state == ElementState::Pressed);
+                }
+            }
+            WindowEvent::RedrawRequested if self.app.frame(&self.keys) == Flow::Exit => {
+                event_loop.exit();
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        if let Some(w) = &self.window {
+            w.0.request_redraw();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_tracks_each_key_separately() {
+        let mut k = Keyboard::default();
+        k.set(Key::Escape, true);
+        k.set(Key::W, true);
+        k.set(Key::W, false);
+        assert!(k.is_down(Key::Escape));
+        assert!(!k.is_down(Key::W));
+        assert!(!k.is_down(Key::A));
+    }
+}

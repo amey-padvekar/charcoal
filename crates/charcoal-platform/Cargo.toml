@@ -1,0 +1,15 @@
+[package]
+name = "charcoal-platform"
+description = "Charcoal platform layer: window, event loop and keyboard state, over winit."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+raw-window-handle = "0.6.2"
+tracing = "0.1.45"
+winit = "0.30"
+
+[lints]
+workspace = true

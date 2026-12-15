@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-M1 in progress. Code so far: `crates/charcoal-core` (fixed tick, PCG32 RNG, FNV-1a checksum, `InputFrame`, replay format, `Simulation` trait). `games/chase` holds a toy two-runner sim (`libm` float maths) and the cross-platform golden replay test (`tests/golden_replay.rs`, fixtures in `tests/golden/`). Regenerate fixtures only when the sim changes on purpose: `CHARCOAL_BLESS=1 cargo test -p chase --test golden_replay`, and commit them. Planned next: `charcoal-platform` (winit), `charcoal-renderer` (wgpu). Design documents:
+M1 in progress. Code so far: `crates/charcoal-core` (fixed tick, PCG32 RNG, FNV-1a checksum, `InputFrame`, replay format, `Simulation` trait). `games/chase` holds a toy two-runner sim (`libm` float maths) and the cross-platform golden replay test (`tests/golden_replay.rs`, fixtures in `tests/golden/`). Regenerate fixtures only when the sim changes on purpose: `CHARCOAL_BLESS=1 cargo test -p chase --test golden_replay`, and commit them. `crates/charcoal-platform` wraps winit 0.30 (window, event loop, `Keyboard`, `App` trait); winit types never leave it, the renderer gets a `Window` that implements the `raw-window-handle` traits. `crates/charcoal-renderer` wraps wgpu 31 (clear plus instanced squares; replaced by the lit scene pass and glyph passes in M2). `games/chase/src/main.rs` runs the toy sim at a fixed 60 Hz and draws it interpolated: `cargo run -p chase` (P1 WASD + Left Shift, P2 arrows + Right Shift, Esc quits). Design documents:
 
 - `docs/ARCHITECTURE.md` — Charcoal Engine architecture reference (the most game-specific and most recent plan).
 - `docs/TECHNICAL_SPEC.md` — post-MVP vision of the general engine (originally named "Ember Engine"); superseded sections are marked.
@@ -25,6 +25,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p charcoal-core <test_name>   # single test
+cargo run -p chase                        # run the game
 ```
 
 Commit `Cargo.lock`. Add dependencies in the crate that needs them, with a reason (`docs/AGENTS.md` §3).
