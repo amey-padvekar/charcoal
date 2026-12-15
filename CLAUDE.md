@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-M1 in progress. Code so far: `crates/charcoal-core` (fixed tick, PCG32 RNG, FNV-1a checksum, `InputFrame`, replay format, `Simulation` trait). Planned next: `charcoal-platform` (winit), `charcoal-renderer` (wgpu), `games/chase` (toy sim, then the game), and a cross-platform golden replay test. Design documents:
+M1 in progress. Code so far: `crates/charcoal-core` (fixed tick, PCG32 RNG, FNV-1a checksum, `InputFrame`, replay format, `Simulation` trait). `games/chase` holds a toy two-runner sim (`libm` float maths) and the cross-platform golden replay test (`tests/golden_replay.rs`, fixtures in `tests/golden/`). Regenerate fixtures only when the sim changes on purpose: `CHARCOAL_BLESS=1 cargo test -p chase --test golden_replay`, and commit them. Planned next: `charcoal-platform` (winit), `charcoal-renderer` (wgpu). Design documents:
 
 - `docs/ARCHITECTURE.md` — Charcoal Engine architecture reference (the most game-specific and most recent plan).
 - `docs/TECHNICAL_SPEC.md` — post-MVP vision of the general engine (originally named "Ember Engine"); superseded sections are marked.
