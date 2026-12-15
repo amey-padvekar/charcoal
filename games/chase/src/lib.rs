@@ -1,8 +1,11 @@
 //! Chase-tag game.
 //!
-//! For now this holds only a toy simulation that exercises the determinism
+//! `arena` loads the RON arena and builds its static colliders. The rest is
+//! a toy simulation that exercises the determinism
 //! rules (ADR-0001 D5, D6): transcendental float maths through `libm`, the
 //! seeded RNG, and per-tick checksums. The real `SimState` replaces it in M3.
+
+pub mod arena;
 
 use charcoal_core::{Checksum, InputFrame, Pcg32, Simulation};
 

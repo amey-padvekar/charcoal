@@ -1,0 +1,189 @@
+//! Arena definition, loaded from RON (ARCHITECTURE.md M2).
+//!
+//! An arena is a floor, a square bounds region (leaving it loses the chase)
+//! and static box and ramp obstacles. Y is up; the floor top is at y = 0.
+
+use charcoal_math::{Quat, Vec3};
+use charcoal_physics::{PhysicsError, StaticCollider, StaticShape, StaticWorld};
+use serde::Deserialize;
+
+pub const FORMAT_VERSION: u32 = 1;
+
+/// Floor slab thickness below y = 0.
+const FLOOR_DEPTH: f32 = 0.5;
+
+/// The arena the game ships with today.
+pub const GREYBOX: &str = include_str!("../assets/arenas/greybox.ron");
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub enum Shape {
+    /// Box with these half extents, centred on `at`.
+    Box { half: [f32; 3] },
+    /// Wedge with these half extents, centred on `at`; the slope rises
+    /// from the bottom of the -Z face to the top of the +Z face.
+    Ramp { half: [f32; 3] },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Obstacle {
+    pub shape: Shape,
+    pub at: [f32; 3],
+    /// Rotation about +Y, in degrees.
+    #[serde(default)]
+    pub yaw_deg: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Arena {
+    pub version: u32,
+    pub name: String,
+    /// Half the side of the square play area, centred on the origin.
+    pub bounds_half: f32,
+    /// Floor half side; at least `bounds_half`, so the floor shows past the edge.
+    pub floor_half: f32,
+    pub spawns: Vec<[f32; 3]>,
+    pub obstacles: Vec<Obstacle>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ArenaError {
+    #[error("arena RON: {0}")]
+    Parse(#[from] ron::error::SpannedError),
+    #[error("arena format version {0} is not supported (expected {FORMAT_VERSION})")]
+    Version(u32),
+    #[error("arena: {0}")]
+    Invalid(String),
+    #[error("arena collider: {0}")]
+    Physics(#[from] PhysicsError),
+}
+
+impl Arena {
+    pub fn from_ron(text: &str) -> Result<Self, ArenaError> {
+        let arena: Arena = ron::from_str(text)?;
+        if arena.version != FORMAT_VERSION {
+            return Err(ArenaError::Version(arena.version));
+        }
+        let finite = |v: &[f32]| v.iter().all(|x| x.is_finite());
+        if !(arena.bounds_half > 0.0 && arena.floor_half >= arena.bounds_half) {
+            return Err(ArenaError::Invalid(
+                "need 0 < bounds_half <= floor_half".into(),
+            ));
+        }
+        if arena.spawns.len() < 2 {
+            return Err(ArenaError::Invalid("need at least 2 spawns".into()));
+        }
+        for (i, s) in arena.spawns.iter().enumerate() {
+            if !finite(s) || s[0].abs() > arena.bounds_half || s[2].abs() > arena.bounds_half {
+                return Err(ArenaError::Invalid(format!("spawn {i} is outside bounds")));
+            }
+        }
+        for (i, o) in arena.obstacles.iter().enumerate() {
+            let (Shape::Box { half } | Shape::Ramp { half }) = o.shape;
+            if !finite(&half) || !finite(&o.at) || !o.yaw_deg.is_finite() {
+                return Err(ArenaError::Invalid(format!(
+                    "obstacle {i} has a non-finite value"
+                )));
+            }
+        }
+        Ok(arena)
+    }
+
+    /// The floor followed by every obstacle, in file order.
+    pub fn colliders(&self) -> Vec<StaticCollider> {
+        let floor = StaticCollider {
+            shape: StaticShape::Box {
+                half_extents: Vec3::new(self.floor_half, FLOOR_DEPTH / 2.0, self.floor_half),
+            },
+            position: Vec3::new(0.0, -FLOOR_DEPTH / 2.0, 0.0),
+            rotation: Quat::IDENTITY,
+        };
+        std::iter::once(floor)
+            .chain(self.obstacles.iter().map(Obstacle::collider))
+            .collect()
+    }
+
+    pub fn world(&self) -> Result<StaticWorld, ArenaError> {
+        Ok(StaticWorld::new(self.colliders())?)
+    }
+
+    /// True while a point's ground position is inside the play area.
+    pub fn in_bounds(&self, p: Vec3) -> bool {
+        p.x.abs() <= self.bounds_half && p.z.abs() <= self.bounds_half
+    }
+}
+
+impl Obstacle {
+    pub fn collider(&self) -> StaticCollider {
+        let shape = match self.shape {
+            Shape::Box { half } => StaticShape::Box {
+                half_extents: Vec3::from(half),
+            },
+            Shape::Ramp { half: [x, y, z] } => StaticShape::Convex {
+                points: vec![
+                    Vec3::new(-x, -y, -z),
+                    Vec3::new(x, -y, -z),
+                    Vec3::new(-x, -y, z),
+                    Vec3::new(x, -y, z),
+                    Vec3::new(-x, y, z),
+                    Vec3::new(x, y, z),
+                ],
+            },
+        };
+        StaticCollider {
+            shape,
+            position: Vec3::from(self.at),
+            rotation: Quat::from_rotation_y(self.yaw_deg.to_radians()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn greybox() -> Arena {
+        Arena::from_ron(GREYBOX).unwrap()
+    }
+
+    #[test]
+    fn greybox_loads_and_builds_colliders() {
+        let arena = greybox();
+        assert_eq!(arena.bounds_half, 6.0, "M2 calls for a 12 x 12 m arena");
+        assert_eq!(arena.colliders().len(), arena.obstacles.len() + 1);
+        arena.world().unwrap();
+    }
+
+    #[test]
+    fn spawns_stand_on_open_floor() {
+        let arena = greybox();
+        let world = arena.world().unwrap();
+        for s in &arena.spawns {
+            let hit = world
+                .cast_ray(Vec3::new(s[0], 10.0, s[2]), Vec3::NEG_Y, 20.0)
+                .unwrap();
+            assert!(
+                (10.0 - hit.distance).abs() < 1e-4,
+                "spawn {s:?} is not on the floor"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_bad_files() {
+        let bump = GREYBOX.replace("version: 1", "version: 2");
+        assert!(matches!(
+            Arena::from_ron(&bump),
+            Err(ArenaError::Version(2))
+        ));
+        assert!(matches!(Arena::from_ron("("), Err(ArenaError::Parse(_))));
+        let out = GREYBOX.replace("bounds_half: 6.0", "bounds_half: 1.0");
+        assert!(matches!(Arena::from_ron(&out), Err(ArenaError::Invalid(_))));
+    }
+
+    #[test]
+    fn bounds_edge_is_inclusive() {
+        let arena = greybox();
+        assert!(arena.in_bounds(Vec3::new(6.0, 0.0, -6.0)));
+        assert!(!arena.in_bounds(Vec3::new(6.01, 0.0, 0.0)));
+    }
+}

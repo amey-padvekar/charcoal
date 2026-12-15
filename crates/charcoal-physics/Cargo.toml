@@ -1,0 +1,15 @@
+[package]
+name = "charcoal-physics"
+description = "Charcoal physics: static colliders and queries over Rapier (ADR-0001 D6)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+charcoal-math = { version = "0.1.0", path = "../charcoal-math" }
+rapier3d = { version = "0.36.1", features = ["enhanced-determinism"] }
+thiserror = "2.0.21"
+
+[lints]
+workspace = true

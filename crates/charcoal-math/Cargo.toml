@@ -1,0 +1,15 @@
+[package]
+name = "charcoal-math"
+description = "Charcoal math types: glam, configured for cross-platform determinism."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Same glam major as Rapier's glamx, so the types are identical.
+# libm: portable sin/cos/etc.; scalar-math: no SIMD, so x86 and ARM round alike (ADR-0001 D5).
+glam = { version = "0.33", features = ["libm", "scalar-math"] }
+
+[lints]
+workspace = true

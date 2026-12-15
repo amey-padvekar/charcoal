@@ -1,0 +1,29 @@
+// Greybox arena for M2: 12 x 12 m play area (ARCHITECTURE.md §1.4, M2).
+// Y up, floor top at y = 0. Units are metres. Shapes take half extents.
+// Ramp: slope rises from the bottom of its -Z face to the top of its +Z face,
+// before yaw_deg (degrees about +Y) is applied.
+(
+    version: 1,
+    name: "Greybox",
+    bounds_half: 6.0,
+    floor_half: 6.5,
+    spawns: [(-4.5, 0.0, -4.5), (4.5, 0.0, 4.5)],
+    obstacles: [
+        // Tall centre block, 3 m: the occlusion test case.
+        (shape: Box(half: (1.0, 1.5, 1.0)), at: (0.0, 1.5, 0.0)),
+        // Vault boxes, 1 m.
+        (shape: Box(half: (0.75, 0.5, 0.4)), at: (-3.0, 0.5, 1.5)),
+        (shape: Box(half: (0.75, 0.5, 0.4)), at: (3.0, 0.5, -1.5)),
+        // Raised platforms, 1.5 m, each reached by a ramp.
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (3.5, 0.75, 2.5)),
+        (shape: Ramp(half: (1.0, 0.75, 1.0)), at: (3.5, 0.75, 0.5)),
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (-3.5, 0.75, -2.5)),
+        (shape: Ramp(half: (1.0, 0.75, 1.0)), at: (-3.5, 0.75, -0.5), yaw_deg: 180.0),
+        // Low walls to swing around.
+        (shape: Box(half: (0.2, 0.6, 1.5)), at: (-1.5, 0.6, -4.0)),
+        (shape: Box(half: (0.2, 0.6, 1.5)), at: (1.5, 0.6, 4.0)),
+        // Climb pillars, 2.5 m.
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (-4.0, 1.25, 3.5)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (4.0, 1.25, -3.5)),
+    ],
+)
