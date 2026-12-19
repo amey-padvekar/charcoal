@@ -64,6 +64,7 @@ pub enum Key {
     Space,
     Escape,
     F1,
+    G,
 }
 
 impl Key {
@@ -82,6 +83,7 @@ impl Key {
             KeyCode::Space => Key::Space,
             KeyCode::Escape => Key::Escape,
             KeyCode::F1 => Key::F1,
+            KeyCode::KeyG => Key::G,
             _ => return None,
         })
     }

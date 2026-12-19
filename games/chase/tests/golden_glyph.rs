@@ -1,0 +1,96 @@
+//! Headless glyph-look snapshot of the greybox arena (TS_ENGINE_LOOK.md §11).
+//!
+//! Renders the arena with two runners off-screen, reads the cell grid back
+//! and compares it with the committed text snapshot. Different GPUs may round
+//! a few cells across a ramp step, so a small share of differing cells is
+//! allowed. Without any GPU adapter (some CI machines) the test is skipped.
+//! Regenerate after an intended look change:
+//! `CHARCOAL_BLESS=1 cargo test -p chase --test golden_glyph`, then review the
+//! text diff and commit it.
+
+use std::fs;
+use std::path::PathBuf;
+
+use charcoal_math::Vec3;
+use charcoal_renderer::{Headless, Instance, Look, Scene};
+use chase::arena::{Arena, GREYBOX};
+use chase::view;
+
+/// Largest share of cells allowed to differ from the snapshot.
+const TOLERANCE: f64 = 0.02;
+
+fn fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/glyph_greybox.txt")
+}
+
+#[test]
+fn greybox_glyph_grid_matches_snapshot() {
+    // 160 x 56 cells of 8 x 14 px.
+    let mut gpu = match Headless::new(1280, 784, &view::glyph_materials()) {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            eprintln!("skipped: no GPU adapter ({e})");
+            return;
+        }
+    };
+    let arena = Arena::from_ron(GREYBOX).unwrap();
+    let world = arena.world().unwrap();
+    let camera = view::camera(&arena);
+
+    let mut instances: Vec<Instance> = view::arena_parts(&arena)
+        .into_iter()
+        .map(|p| Instance {
+            mesh: gpu.add_mesh(&p.mesh),
+            transform: p.transform,
+            color: p.color,
+            material: p.material,
+        })
+        .collect();
+    // One runner in the open, one hidden behind the tall centre block.
+    let feet = [Vec3::new(-4.5, 0.0, 4.0), Vec3::new(-1.3, 0.0, -1.3)];
+    for i in view::occluders(&world, &camera, &feet) {
+        instances[i + 2].color[3] = view::FADED_ALPHA;
+    }
+    let runner = gpu.add_mesh(&view::runner_mesh());
+    instances.extend(feet.iter().map(|f| Instance {
+        mesh: runner,
+        transform: view::runner_transform(f.x, -f.z, 0.0),
+        color: [0.95, 0.55, 0.15, 1.0],
+        material: view::RUNNER,
+    }));
+
+    let grid = gpu.cells(&Scene {
+        clear: [0.02, 0.024, 0.04, 1.0],
+        camera,
+        sun: view::sun(&arena),
+        look: Look::Glyph,
+        instances: &instances,
+        lines: &[],
+    });
+    assert_eq!((grid.cols, grid.rows), (160, 56));
+    let got = grid.text();
+    assert!(
+        // '|' appears only as a character outline; the ramps never use it.
+        got.contains('|'),
+        "runner outlines are drawn"
+    );
+
+    if std::env::var_os("CHARCOAL_BLESS").is_some() {
+        fs::write(fixture(), &got).unwrap();
+        return;
+    }
+    let expected =
+        fs::read_to_string(fixture()).expect("missing snapshot; run with CHARCOAL_BLESS=1");
+    // Compare cells, ignoring line-ending differences from checkouts.
+    let cells = |s: &str| s.lines().flat_map(str::chars).collect::<Vec<_>>();
+    let (a, b) = (cells(&got), cells(&expected));
+    assert_eq!(a.len(), b.len(), "grid size changed");
+    let differ = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    let share = differ as f64 / a.len() as f64;
+    assert!(
+        share <= TOLERANCE,
+        "{differ} of {} cells differ from the snapshot ({:.1} %); got:\n{got}",
+        a.len(),
+        share * 100.0
+    );
+}

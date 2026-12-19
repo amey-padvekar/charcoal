@@ -6,7 +6,7 @@
 
 use charcoal_math::{Mat4, Quat, Vec2, Vec3};
 use charcoal_physics::StaticWorld;
-use charcoal_renderer::{Line, MeshData, OrthoCamera, Sun};
+use charcoal_renderer::{GlyphMaterial, Line, MaterialId, MeshData, OrthoCamera, Sun};
 
 use crate::arena::{Arena, FLOOR_DEPTH, Shape};
 
@@ -29,11 +29,40 @@ const FLOOR_COLOR: [f32; 4] = [0.05, 0.055, 0.07, 1.0];
 const BOUNDS_COLOR: [f32; 4] = [0.16, 0.17, 0.2, 1.0];
 const OBSTACLE_COLOR: [f32; 4] = [0.55, 0.56, 0.6, 1.0];
 
+/// Glyph materials, in the order [`glyph_materials`] lists them.
+pub const GROUND: MaterialId = MaterialId(1);
+pub const STONE: MaterialId = MaterialId(2);
+pub const RUNNER: MaterialId = MaterialId(3);
+
+/// Glyph materials for the glyph look (TS_ENGINE_LOOK.md §4, §5).
+pub fn glyph_materials() -> Vec<GlyphMaterial> {
+    vec![
+        // Bare ground: mostly empty, so obstacles and runners stand out.
+        GlyphMaterial {
+            ramp: "    ..,`':;\"".into(),
+            character: false,
+            exposure: 1.0,
+        },
+        GlyphMaterial {
+            ramp: ".,:;-=+*%#&8$@MWB".into(),
+            character: false,
+            exposure: 1.5,
+        },
+        // Characters read brighter and more detailed than the world.
+        GlyphMaterial {
+            ramp: ".`',:;-~=+*co%#".into(),
+            character: true,
+            exposure: 3.0,
+        },
+    ]
+}
+
 /// One mesh to upload and where to draw it.
 pub struct Part {
     pub mesh: MeshData,
     pub transform: Mat4,
     pub color: [f32; 4],
+    pub material: MaterialId,
 }
 
 /// Floor slab, the play-area plate on top of it, then every obstacle in file order.
@@ -42,6 +71,7 @@ pub fn arena_parts(arena: &Arena) -> Vec<Part> {
         mesh: mesh(&box_faces(Vec3::new(half, thick / 2.0, half))),
         transform: Mat4::from_translation(Vec3::new(0.0, top - thick / 2.0, 0.0)),
         color,
+        material: GROUND,
     };
     let mut parts = vec![
         slab(arena.floor_half, FLOOR_DEPTH, 0.0, FLOOR_COLOR),
@@ -54,6 +84,7 @@ pub fn arena_parts(arena: &Arena) -> Vec<Part> {
             mesh: mesh(&shape_faces(o.shape)),
             transform: Mat4::from_rotation_translation(c.rotation, c.position),
             color: OBSTACLE_COLOR,
+            material: STONE,
         }
     }));
     parts

@@ -3,7 +3,7 @@
 //! with obstacles yet (M3 brings the controller).
 //!
 //! Player 1: WASD, Left Shift to sprint. Player 2: arrow keys, Right Shift.
-//! F1 toggles the collider overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing interpolates
+//! G switches between the glyph and lit looks; F1 toggles the collider overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing interpolates
 //! between the last two ticks.
 
 use std::error::Error;
@@ -13,7 +13,7 @@ use charcoal_core::{FixedClock, InputFrame, Simulation};
 use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
-use charcoal_renderer::{Instance, Line, MeshId, OrthoCamera, Renderer, Scene, Sun};
+use charcoal_renderer::{Instance, Line, Look, MeshId, OrthoCamera, Renderer, Scene, Sun};
 use chase::ToySim;
 use chase::arena::{Arena, GREYBOX};
 use chase::view;
@@ -70,7 +70,9 @@ struct Game {
     world: StaticWorld,
     collider_lines: Vec<Line>,
     show_colliders: bool,
-    f1_was_down: bool,
+    look: Look,
+    /// Keys held last frame, for press edges.
+    was_down: [bool; 2],
     /// Current opacity of each obstacle, eased toward its target every frame.
     fade: Vec<f32>,
     camera: OrthoCamera,
@@ -88,13 +90,14 @@ struct Game {
 impl App for Game {
     fn start(&mut self, window: Window) -> Result<(), Box<dyn Error>> {
         let (w, h) = window.size();
-        let mut renderer = Renderer::new(window, w, h)?;
+        let mut renderer = Renderer::new(window, w, h, &view::glyph_materials())?;
         self.statics = view::arena_parts(&self.arena)
             .into_iter()
             .map(|p| Instance {
                 mesh: renderer.add_mesh(&p.mesh),
                 transform: p.transform,
                 color: p.color,
+                material: p.material,
             })
             .collect();
         self.runner_mesh = Some(renderer.add_mesh(&view::runner_mesh()));
@@ -113,11 +116,18 @@ impl App for Game {
         if keys.is_down(Key::Escape) {
             return Flow::Exit;
         }
-        let f1 = keys.is_down(Key::F1);
-        if f1 && !self.f1_was_down {
+        let down = [keys.is_down(Key::F1), keys.is_down(Key::G)];
+        let pressed = |i: usize| down[i] && !self.was_down[i];
+        if pressed(0) {
             self.show_colliders = !self.show_colliders;
         }
-        self.f1_was_down = f1;
+        if pressed(1) {
+            self.look = match self.look {
+                Look::Glyph => Look::Lit,
+                Look::Lit => Look::Glyph,
+            };
+        }
+        self.was_down = down;
 
         let now = Instant::now();
         let dt = now - self.last_frame;
@@ -150,6 +160,7 @@ impl App for Game {
                     b.heading,
                 ),
                 color,
+                material: view::RUNNER,
             })
             .collect();
 
@@ -182,6 +193,7 @@ impl App for Game {
             clear: CLEAR,
             camera: self.camera,
             sun: self.sun,
+            look: self.look,
             lines: if self.show_colliders {
                 &self.collider_lines
             } else {
@@ -208,7 +220,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         collider_lines: view::collider_lines(&world),
         world,
         show_colliders: false,
-        f1_was_down: false,
+        look: Look::default(),
+        was_down: [false; 2],
         fade: vec![1.0; arena.obstacles.len()],
         camera: view::camera(&arena),
         sun: view::sun(&arena),

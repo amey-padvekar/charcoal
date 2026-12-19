@@ -1,8 +1,11 @@
 //! Charcoal renderer over wgpu.
 //!
-//! M2 scope: a lit 3D scene pass (flat-shaded meshes, one directional light,
-//! depth buffer) seen through an orthographic isometric camera. The glyph
-//! passes (ADR-0001 D4) come later and read this pass's output.
+//! M2 scope: a lit 3D scene pass (flat-shaded meshes, one shadowed
+//! directional light) seen through an orthographic isometric camera, and the
+//! glyph look built on it (ADR-0001 D4, classic style of TS_ENGINE_LOOK.md):
+//! the scene is rendered small, then drawn as one coloured glyph per cell.
+//! [`Headless`] renders without a window and reads the cell grid back for
+//! snapshot tests.
 //!
 //! The game uploads meshes once with [`Renderer::add_mesh`], then hands the
 //! renderer a [`Scene`] snapshot every frame; it never touches GPU resources.
@@ -15,9 +18,11 @@ use charcoal_math::camera::rh::{proj::directx::orthographic, view::look_at_mat4}
 use charcoal_math::{Mat4, Vec2, Vec3};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// Shadow map side in texels. 2048 over a ~20 m arena is about 1 cm per texel.
-const SHADOW_SIZE: u32 = 2048;
+mod glyph;
+mod gpu;
+
+pub use glyph::GlyphMaterial;
+use gpu::Gpu;
 
 /// Something the renderer can draw into: in practice, the platform window.
 pub trait RenderTarget:
@@ -96,6 +101,27 @@ pub struct Instance {
     pub transform: Mat4,
     /// Linear RGBA.
     pub color: [f32; 4],
+    /// Glyph material for the glyph look.
+    pub material: MaterialId,
+}
+
+/// A glyph material: index into the list given to the renderer, plus one;
+/// [`MaterialId::UNASSIGNED`] uses a plain brightness ramp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MaterialId(pub u8);
+
+impl MaterialId {
+    pub const UNASSIGNED: Self = Self(0);
+}
+
+/// How the scene reaches the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Look {
+    /// The lit scene pass at full resolution.
+    Lit,
+    /// The lit scene, drawn as a grid of coloured glyphs.
+    #[default]
+    Glyph,
 }
 
 /// Orthographic camera looking down at `target` from a fixed yaw and pitch.
@@ -191,6 +217,7 @@ pub struct Scene<'a> {
     pub clear: [f32; 4],
     pub camera: OrthoCamera,
     pub sun: Sun,
+    pub look: Look,
     /// Instances with alpha below 1 are drawn after the opaque ones,
     /// farthest first, so what is behind them shows through.
     pub instances: &'a [Instance],
@@ -204,31 +231,23 @@ struct Vertex {
     normal: [f32; 3],
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct LineVertex {
-    position: [f32; 3],
-    color: [f32; 4],
+/// The glyph grid read back from the GPU: one code per cell, row-major.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CellGrid {
+    pub cols: u32,
+    pub rows: u32,
+    /// The character each cell shows; ' ' where nothing was drawn.
+    pub chars: Vec<char>,
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct InstanceRaw {
-    model: [[f32; 4]; 4],
-    color: [f32; 4],
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct Globals {
-    view_proj: [[f32; 4]; 4],
-    light_view_proj: [[f32; 4]; 4],
-    light_dir: [f32; 4],
-}
-
-struct GpuMesh {
-    vertices: wgpu::Buffer,
-    count: u32,
+impl CellGrid {
+    /// One line per row.
+    pub fn text(&self) -> String {
+        self.chars
+            .chunks(self.cols as usize)
+            .map(|row| row.iter().collect::<String>() + "\n")
+            .collect()
+    }
 }
 
 pub struct Renderer<W: RenderTarget> {
@@ -236,172 +255,49 @@ pub struct Renderer<W: RenderTarget> {
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
     adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    depth: wgpu::TextureView,
-    pipeline: wgpu::RenderPipeline,
-    shadow_pipeline: wgpu::RenderPipeline,
-    line_pipeline: wgpu::RenderPipeline,
-    lines: wgpu::Buffer,
-    line_capacity: usize,
-    shadow_map: wgpu::TextureView,
-    shadow_bind: wgpu::BindGroup,
-    globals: wgpu::Buffer,
-    globals_bind: wgpu::BindGroup,
-    meshes: Vec<GpuMesh>,
-    instances: wgpu::Buffer,
-    instance_capacity: usize,
+    gpu: Gpu,
 }
 
 impl<W: RenderTarget> Renderer<W> {
-    /// Opens the GPU and prepares to draw into `window` at `width` x `height` pixels.
-    pub fn new(window: W, width: u32, height: u32) -> Result<Self, RenderError> {
+    /// Opens the GPU and prepares to draw into `window` at `width` x `height`
+    /// pixels. `materials` become [`MaterialId`] 1, 2, ... for the glyph look.
+    pub fn new(
+        window: W,
+        width: u32,
+        height: u32,
+        materials: &[GlyphMaterial],
+    ) -> Result<Self, RenderError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
             Box::new(window.clone()),
         ));
         let surface = instance.create_surface(window.clone())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))?;
-        let info = adapter.get_info();
-        tracing::info!(adapter = %info.name, backend = ?info.backend, "GPU adapter selected");
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("charcoal device"),
-                ..Default::default()
-            }))?;
-
+        let (adapter, device, queue) = open(&instance, Some(&surface))?;
         let config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or(RenderError::UnsupportedSurface)?;
         surface.configure(&device, &config);
-        let depth = depth_view(&device, config.width, config.height, false);
-
-        let globals = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("globals"),
-            size: size_of::<Globals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("globals layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let globals_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("globals"),
-            layout: &globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: globals.as_entire_binding(),
-            }],
-        });
-
-        let shadow_map = depth_view(&device, SHADOW_SIZE, SHADOW_SIZE, true);
-        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("shadow sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
-        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-            ],
-        });
-        let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow"),
-            layout: &shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_map),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
-        });
-        let pipeline = mesh_pipeline(
-            &device,
-            &[Some(&globals_layout), Some(&shadow_layout)],
-            Some(config.format),
+        let gpu = Gpu::new(
+            device,
+            queue,
+            config.format,
+            config.width,
+            config.height,
+            materials,
         );
-        let shadow_pipeline = mesh_pipeline(&device, &[Some(&globals_layout)], None);
-        let line_pipeline = line_pipeline(&device, &globals_layout, config.format);
-        let line_capacity = 64;
-        let lines = vertex_buffer::<LineVertex>(&device, "lines", line_capacity);
-        let instance_capacity = 16;
-        let instances = vertex_buffer::<InstanceRaw>(&device, "instances", instance_capacity);
-
         Ok(Self {
             window,
             instance,
             surface,
             adapter,
-            device,
-            queue,
             config,
-            depth,
-            pipeline,
-            shadow_pipeline,
-            line_pipeline,
-            lines,
-            line_capacity,
-            shadow_map,
-            shadow_bind,
-            globals,
-            globals_bind,
-            meshes: Vec::new(),
-            instances,
-            instance_capacity,
+            gpu,
         })
     }
 
     /// Uploads a mesh for later frames to draw.
     pub fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
-        let vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("mesh vertices"),
-            size: (mesh.vertices.len().max(1) * size_of::<Vertex>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        self.queue
-            .write_buffer(&vertices, 0, bytemuck::cast_slice(&mesh.vertices));
-        self.meshes.push(GpuMesh {
-            vertices,
-            count: mesh.vertices.len() as u32,
-        });
-        MeshId(self.meshes.len() - 1)
+        self.gpu.add_mesh(mesh)
     }
 
     /// Call when the window's drawable size changes. Zero sizes (minimized) are ignored.
@@ -411,28 +307,28 @@ impl<W: RenderTarget> Renderer<W> {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
-        self.depth = depth_view(&self.device, width, height, false);
+        self.surface.configure(&self.gpu.device, &self.config);
+        self.gpu.resize(width, height);
     }
 
     /// Draws and presents one frame. Frames the window cannot show right now
     /// (occluded, timed out, outdated) are skipped, not reported as errors.
     ///
     /// # Panics
-    /// If an instance names a mesh that this renderer did not create.
+    /// If an instance names a mesh or glyph material this renderer did not create.
     pub fn render(&mut self, scene: &Scene) -> Result<(), RenderError> {
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 // Draw this one; reconfigure before the next.
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(&self.gpu.device, &self.config);
                 t
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(&self.gpu.device, &self.config);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Lost => {
@@ -446,314 +342,109 @@ impl<W: RenderTarget> Renderer<W> {
                 {
                     return Err(RenderError::UnsupportedSurface);
                 }
-                self.surface.configure(&self.device, &self.config);
+                self.surface.configure(&self.gpu.device, &self.config);
                 return Ok(());
             }
             wgpu::CurrentSurfaceTexture::Validation => return Err(RenderError::Validation),
         };
-
-        let aspect = self.config.width as f32 / self.config.height as f32;
-        let globals = Globals {
-            view_proj: scene.camera.view_proj(aspect).to_cols_array_2d(),
-            light_view_proj: scene.sun.view_proj().to_cols_array_2d(),
-            light_dir: scene.sun.dir.extend(0.0).to_array(),
-        };
-        self.queue
-            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
-
-        let order = draw_order(scene);
-        let raw: Vec<InstanceRaw> = order
-            .iter()
-            .map(|&i| InstanceRaw {
-                model: scene.instances[i].transform.to_cols_array_2d(),
-                color: scene.instances[i].color,
-            })
-            .collect();
-        if raw.len() > self.instance_capacity {
-            self.instance_capacity = raw.len().next_power_of_two();
-            self.instances =
-                vertex_buffer::<InstanceRaw>(&self.device, "instances", self.instance_capacity);
-        }
-        self.queue
-            .write_buffer(&self.instances, 0, bytemuck::cast_slice(&raw));
-
-        let line_vertices: Vec<LineVertex> = scene
-            .lines
-            .iter()
-            .flat_map(|l| {
-                [l.a, l.b].map(|p| LineVertex {
-                    position: p.to_array(),
-                    color: l.color,
-                })
-            })
-            .collect();
-        if line_vertices.len() > self.line_capacity {
-            self.line_capacity = line_vertices.len().next_power_of_two();
-            self.lines = vertex_buffer::<LineVertex>(&self.device, "lines", self.line_capacity);
-        }
-        self.queue
-            .write_buffer(&self.lines, 0, bytemuck::cast_slice(&line_vertices));
-
         let view = texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("frame"),
-            });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("shadow pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.shadow_map,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &self.globals_bind, &[]);
-            self.draw_instances(&mut pass, scene, &order);
-        }
-        {
-            let [r, g, b, a] = scene.clear.map(f64::from);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.globals_bind, &[]);
-            pass.set_bind_group(1, &self.shadow_bind, &[]);
-            self.draw_instances(&mut pass, scene, &order);
-            if !line_vertices.is_empty() {
-                pass.set_pipeline(&self.line_pipeline);
-                pass.set_vertex_buffer(0, self.lines.slice(..));
-                pass.draw(0..line_vertices.len() as u32, 0..1);
-            }
-        }
-        self.queue.submit([encoder.finish()]);
-        self.queue.present(texture);
+        let encoder = self.gpu.encode(scene, &view);
+        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.queue.present(texture);
         Ok(())
     }
+}
 
-    /// Draws `scene.instances` in `order`; slot k of the instance buffer holds `order[k]`.
-    fn draw_instances(&self, pass: &mut wgpu::RenderPass, scene: &Scene, order: &[usize]) {
-        pass.set_vertex_buffer(1, self.instances.slice(..));
-        // shortcut: one draw call per instance; batch by mesh when scenes grow past a few hundred.
-        for (slot, &i) in order.iter().enumerate() {
-            let mesh = &self.meshes[scene.instances[i].mesh.0];
-            let index = slot as u32;
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.draw(0..mesh.count, index..index + 1);
-        }
+/// Renders off-screen, without a window, and reads the glyph grid back.
+pub struct Headless {
+    gpu: Gpu,
+    output: wgpu::TextureView,
+}
+
+impl Headless {
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+    /// Opens any GPU, software adapters included. Fails when there is none.
+    pub fn new(width: u32, height: u32, materials: &[GlyphMaterial]) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_, device, queue) = open(&instance, None)?;
+        let output = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("headless output"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: Self::FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let gpu = Gpu::new(device, queue, Self::FORMAT, width, height, materials);
+        Ok(Self { gpu, output })
+    }
+
+    pub fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
+        self.gpu.add_mesh(mesh)
+    }
+
+    /// Renders `scene` in the glyph look and returns the cell grid.
+    pub fn cells(&mut self, scene: &Scene) -> CellGrid {
+        let scene = Scene {
+            look: Look::Glyph,
+            ..*scene
+        };
+        let mut encoder = self.gpu.encode(&scene, &self.output);
+        let (buffer, stride) = self.gpu.copy_cells(&mut encoder);
+        self.gpu.queue.submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| {
+            r.expect("cell readback maps");
+        });
+        self.gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("GPU finishes the frame");
+        let bytes = buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("cell readback is mapped");
+        let (cols, rows) = self.gpu.grid_size();
+        let codes = &self.gpu.atlas().codes;
+        let chars = (0..rows as usize)
+            .flat_map(|y| {
+                let row = &bytes[y * stride as usize..][..cols as usize * 4];
+                row.chunks(4)
+                    .map(|px| codes.get(usize::from(px[3])).copied().unwrap_or(' '))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        CellGrid { cols, rows, chars }
     }
 }
 
-fn depth_view(device: &wgpu::Device, width: u32, height: u32, sampled: bool) -> wgpu::TextureView {
-    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-    if sampled {
-        usage |= wgpu::TextureUsages::TEXTURE_BINDING;
-    }
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth"),
-            size: wgpu::Extent3d {
-                width: width.max(1),
-                height: height.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-        .create_view(&wgpu::TextureViewDescriptor::default())
-}
-
-/// Opaque instances in scene order, then translucent ones farthest first.
-fn draw_order(scene: &Scene) -> Vec<usize> {
-    let view = scene.camera.view();
-    // View space looks down -Z: smaller z is farther away.
-    let depth = |i: usize| {
-        view.transform_point3(scene.instances[i].transform.w_axis.truncate())
-            .z
-    };
-    let (mut order, mut clear): (Vec<usize>, Vec<usize>) =
-        (0..scene.instances.len()).partition(|&i| scene.instances[i].color[3] >= 1.0);
-    clear.sort_by(|&a, &b| depth(a).total_cmp(&depth(b)));
-    order.extend(clear);
-    order
-}
-
-fn vertex_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: (capacity * size_of::<T>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-fn line_pipeline(
-    device: &wgpu::Device,
-    globals: &wgpu::BindGroupLayout,
-    format: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::include_wgsl!("lines.wgsl"));
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("line layout"),
-        bind_group_layouts: &[Some(globals)],
-        immediate_size: 0,
-    });
-    let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("line pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<LineVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attributes,
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::LineList,
-            ..Default::default()
-        },
-        // Same depth attachment as the scene pass, but lines ignore it: an x-ray overlay.
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-/// The lit pipeline when `color` is given, else the depth-only shadow pipeline.
-fn mesh_pipeline(
-    device: &wgpu::Device,
-    bind_groups: &[Option<&wgpu::BindGroupLayout>],
-    color: Option<wgpu::TextureFormat>,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("mesh layout"),
-        bind_group_layouts: bind_groups,
-        immediate_size: 0,
-    });
-    let shadow = color.is_none();
-    let targets = color.map(|format| {
-        [Some(wgpu::ColorTargetState {
-            format,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
-        })]
-    });
-    let vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
-    let instance = wgpu::vertex_attr_array![
-        2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
-    ];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if shadow {
-            "shadow pipeline"
-        } else {
-            "scene pipeline"
-        }),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some(if shadow { "vs_shadow" } else { "vs_main" }),
-            compilation_options: Default::default(),
-            buffers: &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &vertex,
-                }),
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<InstanceRaw>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &instance,
-                }),
-            ],
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            // Push shadow depths back so lit faces do not shadow themselves (acne).
-            bias: if shadow {
-                wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
-                }
-            } else {
-                Default::default()
-            },
-        }),
-        multisample: Default::default(),
-        fragment: targets.as_ref().map(|targets| wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets,
-        }),
-        multiview_mask: None,
-        cache: None,
-    })
+fn open(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface>,
+) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), RenderError> {
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: surface,
+        ..Default::default()
+    }))?;
+    let info = adapter.get_info();
+    tracing::info!(adapter = %info.name, backend = ?info.backend, "GPU adapter selected");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("charcoal device"),
+        ..Default::default()
+    }))?;
+    Ok((adapter, device, queue))
 }
 
 #[cfg(test)]
@@ -805,6 +496,7 @@ mod tests {
             mesh: MeshId(0),
             transform: Mat4::from_translation(Vec3::new(x, 0.0, x)),
             color: [1.0, 1.0, 1.0, alpha],
+            material: MaterialId::UNASSIGNED,
         };
         // The iso eye sits on +X+Z, so a larger x and z is nearer.
         let instances = [
@@ -822,10 +514,11 @@ mod tests {
                 shadow_center: Vec3::ZERO,
                 shadow_radius: 1.0,
             },
+            look: Look::Lit,
             instances: &instances,
             lines: &[],
         };
-        assert_eq!(draw_order(&scene), vec![1, 4, 2, 0, 3]);
+        assert_eq!(gpu::draw_order(&scene), (vec![1, 4, 2, 0, 3], 2));
     }
 
     #[test]

@@ -24,6 +24,7 @@ struct Instance {
     @location(4) model_2: vec4<f32>,
     @location(5) model_3: vec4<f32>,
     @location(6) color: vec4<f32>,
+    @location(7) material: u32,
 };
 
 struct VsOut {
@@ -31,6 +32,7 @@ struct VsOut {
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) shadow_pos: vec3<f32>,
+    @location(3) @interpolate(flat) material: u32,
 };
 
 fn world_position(v: Vertex, i: Instance) -> vec4<f32> {
@@ -47,6 +49,7 @@ fn vs_main(v: Vertex, i: Instance) -> VsOut {
     // Instance transforms are rigid, so the model matrix rotates normals correctly.
     out.normal = (model * vec4<f32>(v.normal, 0.0)).xyz;
     out.color = i.color;
+    out.material = i.material;
     // Look up the shadow a little off the surface, along its normal, so a lit
     // face never shadows itself (acne). About 1.5 shadow texels on the arena.
     let lifted = world + vec4<f32>(normalize(out.normal) * 0.015, 0.0);
@@ -77,8 +80,7 @@ fn sunlit(shadow_pos: vec3<f32>) -> f32 {
     return sum / 9.0;
 }
 
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn shade(in: VsOut) -> vec4<f32> {
     let n = normalize(in.normal);
     let facing = max(dot(n, -normalize(globals.light_dir.xyz)), 0.0);
     // Faces turned away from the light are dark already; skip their lookups.
@@ -89,4 +91,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let sky = 0.5 + 0.5 * n.y;
     let light = 0.2 + 0.2 * sky + 0.6 * sun;
     return vec4<f32>(in.color.rgb * light, in.color.a);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+struct GlyphOut {
+    @location(0) color: vec4<f32>,
+    // World normal in rgb (0..1), glyph material ID / 255 in alpha.
+    @location(1) aux: vec4<f32>,
+};
+
+@fragment
+fn fs_glyph(in: VsOut) -> GlyphOut {
+    var out: GlyphOut;
+    out.color = shade(in);
+    out.aux = vec4<f32>(normalize(in.normal) * 0.5 + 0.5, f32(in.material) / 255.0);
+    return out;
 }
