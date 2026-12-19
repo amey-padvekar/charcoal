@@ -5,7 +5,9 @@
 //! ever snapshotted on rollback. Rapier types stay inside this crate.
 
 use charcoal_math::{Quat, Vec3};
-use rapier3d::prelude::{ColliderBuilder, PhysicsWorld, Pose, QueryFilter, Ray};
+use std::collections::BTreeMap;
+
+use rapier3d::prelude::{ColliderBuilder, ColliderHandle, PhysicsWorld, Pose, QueryFilter, Ray};
 
 /// The shape of one static collider, in its local frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,11 +46,14 @@ pub enum PhysicsError {
 pub struct StaticWorld {
     world: PhysicsWorld,
     colliders: Vec<StaticCollider>,
+    /// Rapier handle of each entry in `colliders`, same order.
+    handles: Vec<ColliderHandle>,
 }
 
 impl StaticWorld {
     pub fn new(colliders: Vec<StaticCollider>) -> Result<Self, PhysicsError> {
         let mut world = PhysicsWorld::new();
+        let mut handles = Vec::with_capacity(colliders.len());
         for (index, c) in colliders.iter().enumerate() {
             let builder = match &c.shape {
                 StaticShape::Box { half_extents: h } => {
@@ -65,15 +70,19 @@ impl StaticWorld {
                     .flatten()
                     .ok_or(PhysicsError::DegenerateHull { index })?,
             };
-            world.insert_collider(
+            handles.push(world.insert_collider(
                 builder.position(Pose::from_parts(c.position, c.rotation)),
                 None,
-            );
+            ));
         }
         // Rapier builds its query structures during a step; with no bodies
         // this moves nothing.
         world.step();
-        Ok(Self { world, colliders })
+        Ok(Self {
+            world,
+            colliders,
+            handles,
+        })
     }
 
     /// The colliders as given, for the debug overlay.
@@ -92,6 +101,73 @@ impl StaticWorld {
                 normal: hit.normal,
             })
     }
+
+    /// Indices (into [`colliders`](Self::colliders)) of every collider that
+    /// `origin + t * dir` touches for `t` in `0..=max_distance`, ascending.
+    pub fn colliders_on_ray(&self, origin: Vec3, dir: Vec3, max_distance: f32) -> Vec<usize> {
+        let mut hits: Vec<usize> = self
+            .world
+            .intersect_ray(
+                Ray::new(origin, dir),
+                max_distance,
+                true,
+                QueryFilter::default(),
+            )
+            .filter_map(|(handle, _, _)| self.handles.iter().position(|h| *h == handle))
+            .collect();
+        // The broad phase yields hits in tree order; sort for a stable result.
+        hits.sort_unstable();
+        hits
+    }
+
+    /// Outline edges of every collider in world space, from Rapier's own
+    /// shapes, for the debug overlay. Edges between coplanar triangles
+    /// (face diagonals) are left out.
+    pub fn collider_edges(&self) -> Vec<[Vec3; 2]> {
+        let mut edges = Vec::new();
+        for (c, handle) in self.colliders.iter().zip(&self.handles) {
+            let shape = self.world.colliders[*handle].shape();
+            let (points, triangles) = if let Some(cuboid) = shape.as_cuboid() {
+                cuboid.to_trimesh()
+            } else if let Some(hull) = shape.as_convex_polyhedron() {
+                hull.to_trimesh()
+            } else {
+                unreachable!("StaticWorld only builds cuboids and convex hulls");
+            };
+            edges.extend(
+                outline(&points, &triangles)
+                    .into_iter()
+                    .map(|e| e.map(|p| c.rotation * p + c.position)),
+            );
+        }
+        edges
+    }
+}
+
+/// Edges of a closed triangle mesh where the surface bends: shared by two
+/// triangles that are not coplanar, or on only one triangle.
+fn outline(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<[Vec3; 2]> {
+    // Weld equal positions, so meshes that repeat corners per face still share edges.
+    let id = |i: u32| {
+        points
+            .iter()
+            .position(|p| *p == points[i as usize])
+            .unwrap_or(0)
+    };
+    let mut normals: BTreeMap<(usize, usize), Vec<Vec3>> = BTreeMap::new();
+    for t in triangles {
+        let [a, b, c] = t.map(|i| points[i as usize]);
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        for (i, j) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (i, j) = (id(i), id(j));
+            normals.entry((i.min(j), i.max(j))).or_default().push(n);
+        }
+    }
+    normals
+        .into_iter()
+        .filter(|(_, ns)| ns.len() < 2 || ns.iter().any(|n| n.dot(ns[0]) < 1.0 - 1e-4))
+        .map(|((i, j), _)| [points[i], points[j]])
+        .collect()
 }
 
 /// True if the points span 3D space (not all on one plane or line).
@@ -189,6 +265,56 @@ mod tests {
         // Halfway along the slope the surface is at y = 0.5.
         assert!((hit.distance - 4.5).abs() < 1e-4);
         assert!(hit.normal.y > 0.8 && hit.normal.z < 0.0);
+    }
+
+    #[test]
+    fn box_outline_has_twelve_edges_and_wedge_nine() {
+        let rot = Quat::from_rotation_y(0.3);
+        let world = StaticWorld::new(vec![unit_box_at(Vec3::new(2.0, 0.0, 0.0), rot)]).unwrap();
+        let edges = world.collider_edges();
+        assert_eq!(edges.len(), 12);
+        for e in &edges {
+            assert!(
+                (e[0].distance(e[1]) - 1.0).abs() < 1e-5,
+                "unit box edge {e:?}"
+            );
+        }
+        let wedge = StaticCollider {
+            shape: StaticShape::Convex {
+                points: vec![
+                    Vec3::new(-1.0, 0.0, -1.0),
+                    Vec3::new(1.0, 0.0, -1.0),
+                    Vec3::new(-1.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 1.0),
+                    Vec3::new(-1.0, 1.0, 1.0),
+                    Vec3::new(1.0, 1.0, 1.0),
+                ],
+            },
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+        };
+        let world = StaticWorld::new(vec![wedge]).unwrap();
+        assert_eq!(world.collider_edges().len(), 9);
+    }
+
+    #[test]
+    fn ray_lists_every_collider_it_passes() {
+        let world = StaticWorld::new(vec![
+            unit_box_at(Vec3::new(0.0, 0.0, 4.0), Quat::IDENTITY),
+            unit_box_at(Vec3::new(5.0, 0.0, 0.0), Quat::IDENTITY),
+            unit_box_at(Vec3::new(0.0, 0.0, 2.0), Quat::IDENTITY),
+        ])
+        .unwrap();
+        assert_eq!(
+            world.colliders_on_ray(Vec3::ZERO, Vec3::Z, 10.0),
+            vec![0, 2]
+        );
+        assert_eq!(world.colliders_on_ray(Vec3::ZERO, Vec3::Z, 3.0), vec![2]);
+        assert!(
+            world
+                .colliders_on_ray(Vec3::ZERO, Vec3::NEG_Z, 10.0)
+                .is_empty()
+        );
     }
 
     #[test]

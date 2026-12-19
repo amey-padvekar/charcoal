@@ -73,6 +73,11 @@ impl MeshData {
         Self { vertices }
     }
 
+    /// Every vertex position, three per triangle.
+    pub fn positions(&self) -> impl Iterator<Item = Vec3> + '_ {
+        self.vertices.iter().map(|v| Vec3::from(v.position))
+    }
+
     pub fn triangle_count(&self) -> usize {
         self.vertices.len() / 3
     }
@@ -119,10 +124,15 @@ impl OrthoCamera {
 
     /// World to view space (right-handed, looking down -Z, +Y up on screen).
     pub fn view(&self) -> Mat4 {
+        let eye = self.target + self.toward_eye() * Self::DISTANCE;
+        look_at_mat4(eye, self.target, Vec3::Y)
+    }
+
+    /// Unit vector from the scene toward the eye; the same for every point.
+    pub fn toward_eye(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
-        let eye = self.target + Vec3::new(sy * cp, sp, cy * cp) * Self::DISTANCE;
-        look_at_mat4(eye, self.target, Vec3::Y)
+        Vec3::new(sy * cp, sp, cy * cp)
     }
 
     /// World to clip space for a viewport of `aspect` = width / height.
@@ -166,13 +176,25 @@ impl Sun {
     }
 }
 
+/// A debug line segment, drawn over everything (no depth test).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Line {
+    pub a: Vec3,
+    pub b: Vec3,
+    /// Linear RGBA.
+    pub color: [f32; 4],
+}
+
 /// Everything needed to draw one frame.
 pub struct Scene<'a> {
     /// Linear RGBA.
     pub clear: [f32; 4],
     pub camera: OrthoCamera,
     pub sun: Sun,
+    /// Instances with alpha below 1 are drawn after the opaque ones,
+    /// farthest first, so what is behind them shows through.
     pub instances: &'a [Instance],
+    pub lines: &'a [Line],
 }
 
 #[repr(C)]
@@ -180,6 +202,13 @@ pub struct Scene<'a> {
 struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct LineVertex {
+    position: [f32; 3],
+    color: [f32; 4],
 }
 
 #[repr(C)]
@@ -213,6 +242,9 @@ pub struct Renderer<W: RenderTarget> {
     depth: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    line_pipeline: wgpu::RenderPipeline,
+    lines: wgpu::Buffer,
+    line_capacity: usize,
     shadow_map: wgpu::TextureView,
     shadow_bind: wgpu::BindGroup,
     globals: wgpu::Buffer,
@@ -325,8 +357,11 @@ impl<W: RenderTarget> Renderer<W> {
             Some(config.format),
         );
         let shadow_pipeline = mesh_pipeline(&device, &[Some(&globals_layout)], None);
+        let line_pipeline = line_pipeline(&device, &globals_layout, config.format);
+        let line_capacity = 64;
+        let lines = vertex_buffer::<LineVertex>(&device, "lines", line_capacity);
         let instance_capacity = 16;
-        let instances = instance_buffer(&device, instance_capacity);
+        let instances = vertex_buffer::<InstanceRaw>(&device, "instances", instance_capacity);
 
         Ok(Self {
             window,
@@ -339,6 +374,9 @@ impl<W: RenderTarget> Renderer<W> {
             depth,
             pipeline,
             shadow_pipeline,
+            line_pipeline,
+            lines,
+            line_capacity,
             shadow_map,
             shadow_bind,
             globals,
@@ -423,20 +461,38 @@ impl<W: RenderTarget> Renderer<W> {
         self.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
 
-        let raw: Vec<InstanceRaw> = scene
-            .instances
+        let order = draw_order(scene);
+        let raw: Vec<InstanceRaw> = order
             .iter()
-            .map(|i| InstanceRaw {
-                model: i.transform.to_cols_array_2d(),
-                color: i.color,
+            .map(|&i| InstanceRaw {
+                model: scene.instances[i].transform.to_cols_array_2d(),
+                color: scene.instances[i].color,
             })
             .collect();
         if raw.len() > self.instance_capacity {
             self.instance_capacity = raw.len().next_power_of_two();
-            self.instances = instance_buffer(&self.device, self.instance_capacity);
+            self.instances =
+                vertex_buffer::<InstanceRaw>(&self.device, "instances", self.instance_capacity);
         }
         self.queue
             .write_buffer(&self.instances, 0, bytemuck::cast_slice(&raw));
+
+        let line_vertices: Vec<LineVertex> = scene
+            .lines
+            .iter()
+            .flat_map(|l| {
+                [l.a, l.b].map(|p| LineVertex {
+                    position: p.to_array(),
+                    color: l.color,
+                })
+            })
+            .collect();
+        if line_vertices.len() > self.line_capacity {
+            self.line_capacity = line_vertices.len().next_power_of_two();
+            self.lines = vertex_buffer::<LineVertex>(&self.device, "lines", self.line_capacity);
+        }
+        self.queue
+            .write_buffer(&self.lines, 0, bytemuck::cast_slice(&line_vertices));
 
         let view = texture
             .texture
@@ -464,7 +520,7 @@ impl<W: RenderTarget> Renderer<W> {
             });
             pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, &self.globals_bind, &[]);
-            self.draw_instances(&mut pass, scene);
+            self.draw_instances(&mut pass, scene, &order);
         }
         {
             let [r, g, b, a] = scene.clear.map(f64::from);
@@ -494,19 +550,25 @@ impl<W: RenderTarget> Renderer<W> {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_bind_group(1, &self.shadow_bind, &[]);
-            self.draw_instances(&mut pass, scene);
+            self.draw_instances(&mut pass, scene, &order);
+            if !line_vertices.is_empty() {
+                pass.set_pipeline(&self.line_pipeline);
+                pass.set_vertex_buffer(0, self.lines.slice(..));
+                pass.draw(0..line_vertices.len() as u32, 0..1);
+            }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(texture);
         Ok(())
     }
 
-    fn draw_instances(&self, pass: &mut wgpu::RenderPass, scene: &Scene) {
+    /// Draws `scene.instances` in `order`; slot k of the instance buffer holds `order[k]`.
+    fn draw_instances(&self, pass: &mut wgpu::RenderPass, scene: &Scene, order: &[usize]) {
         pass.set_vertex_buffer(1, self.instances.slice(..));
         // shortcut: one draw call per instance; batch by mesh when scenes grow past a few hundred.
-        for (index, inst) in scene.instances.iter().enumerate() {
-            let mesh = &self.meshes[inst.mesh.0];
-            let index = index as u32;
+        for (slot, &i) in order.iter().enumerate() {
+            let mesh = &self.meshes[scene.instances[i].mesh.0];
+            let index = slot as u32;
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.draw(0..mesh.count, index..index + 1);
         }
@@ -537,12 +599,80 @@ fn depth_view(device: &wgpu::Device, width: u32, height: u32, sampled: bool) -> 
         .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+/// Opaque instances in scene order, then translucent ones farthest first.
+fn draw_order(scene: &Scene) -> Vec<usize> {
+    let view = scene.camera.view();
+    // View space looks down -Z: smaller z is farther away.
+    let depth = |i: usize| {
+        view.transform_point3(scene.instances[i].transform.w_axis.truncate())
+            .z
+    };
+    let (mut order, mut clear): (Vec<usize>, Vec<usize>) =
+        (0..scene.instances.len()).partition(|&i| scene.instances[i].color[3] >= 1.0);
+    clear.sort_by(|&a, &b| depth(a).total_cmp(&depth(b)));
+    order.extend(clear);
+    order
+}
+
+fn vertex_buffer<T>(device: &wgpu::Device, label: &str, capacity: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("instances"),
-        size: (capacity * size_of::<InstanceRaw>()) as u64,
+        label: Some(label),
+        size: (capacity * size_of::<T>()) as u64,
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
+    })
+}
+
+fn line_pipeline(
+    device: &wgpu::Device,
+    globals: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::include_wgsl!("lines.wgsl"));
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("line layout"),
+        bind_group_layouts: &[Some(globals)],
+        immediate_size: 0,
+    });
+    let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("line pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<LineVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            ..Default::default()
+        },
+        // Same depth attachment as the scene pass, but lines ignore it: an x-ray overlay.
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -667,6 +797,35 @@ mod tests {
         assert!(clip(m, Vec3::X).x > 0.0 && clip(m, Vec3::Z).x < 0.0);
         // Nearer to the eye is smaller depth.
         assert!(clip(m, Vec3::new(1.0, 1.0, 1.0)).z < c.z);
+    }
+
+    #[test]
+    fn translucent_instances_draw_last_farthest_first() {
+        let at = |x: f32, alpha: f32| Instance {
+            mesh: MeshId(0),
+            transform: Mat4::from_translation(Vec3::new(x, 0.0, x)),
+            color: [1.0, 1.0, 1.0, alpha],
+        };
+        // The iso eye sits on +X+Z, so a larger x and z is nearer.
+        let instances = [
+            at(0.0, 0.3),
+            at(1.0, 1.0),
+            at(-2.0, 0.3),
+            at(2.0, 0.3),
+            at(3.0, 1.0),
+        ];
+        let scene = Scene {
+            clear: [0.0; 4],
+            camera: iso(Vec2::ONE),
+            sun: Sun {
+                dir: Vec3::NEG_Y,
+                shadow_center: Vec3::ZERO,
+                shadow_radius: 1.0,
+            },
+            instances: &instances,
+            lines: &[],
+        };
+        assert_eq!(draw_order(&scene), vec![1, 4, 2, 0, 3]);
     }
 
     #[test]

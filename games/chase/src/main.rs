@@ -3,15 +3,17 @@
 //! with obstacles yet (M3 brings the controller).
 //!
 //! Player 1: WASD, Left Shift to sprint. Player 2: arrow keys, Right Shift.
-//! Escape quits. The simulation ticks at a fixed 60 Hz; drawing interpolates
+//! F1 toggles the collider overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing interpolates
 //! between the last two ticks.
 
 use std::error::Error;
 use std::time::Instant;
 
 use charcoal_core::{FixedClock, InputFrame, Simulation};
+use charcoal_math::Vec3;
+use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
-use charcoal_renderer::{Instance, MeshId, OrthoCamera, Renderer, Scene, Sun};
+use charcoal_renderer::{Instance, Line, MeshId, OrthoCamera, Renderer, Scene, Sun};
 use chase::ToySim;
 use chase::arena::{Arena, GREYBOX};
 use chase::view;
@@ -57,10 +59,20 @@ fn sample(keys: &Keyboard, l: &Layout) -> InputFrame {
 }
 
 const CLEAR: [f32; 4] = [0.02, 0.024, 0.04, 1.0];
+/// How fast an obstacle fades out or back in, per second (exponential approach).
+const FADE_RATE: f32 = 12.0;
+/// Static instances before the obstacles: the floor slab and the play-area plate.
+const FIRST_OBSTACLE: usize = 2;
 const RUNNER_COLORS: [[f32; 4]; 2] = [[0.95, 0.55, 0.15, 1.0], [0.2, 0.7, 0.95, 1.0]];
 
 struct Game {
     arena: Arena,
+    world: StaticWorld,
+    collider_lines: Vec<Line>,
+    show_colliders: bool,
+    f1_was_down: bool,
+    /// Current opacity of each obstacle, eased toward its target every frame.
+    fade: Vec<f32>,
     camera: OrthoCamera,
     sun: Sun,
     renderer: Option<Renderer<Window>>,
@@ -101,8 +113,15 @@ impl App for Game {
         if keys.is_down(Key::Escape) {
             return Flow::Exit;
         }
+        let f1 = keys.is_down(Key::F1);
+        if f1 && !self.f1_was_down {
+            self.show_colliders = !self.show_colliders;
+        }
+        self.f1_was_down = f1;
+
         let now = Instant::now();
-        let ticks = self.clock.advance(now - self.last_frame);
+        let dt = now - self.last_frame;
+        let ticks = self.clock.advance(dt);
         self.last_frame = now;
 
         // Input is sampled per tick, not per frame (ADR-0001 D6).
@@ -116,28 +135,58 @@ impl App for Game {
             return Flow::Continue;
         };
         let alpha = self.clock.alpha();
+        let runners: Vec<Instance> = self
+            .prev
+            .runners
+            .iter()
+            .zip(&self.sim.runners)
+            .zip(RUNNER_COLORS)
+            .map(|((a, b), color)| Instance {
+                mesh: runner_mesh,
+                // Heading is not interpolated: it wraps, and one tick of turn is invisible.
+                transform: view::runner_transform(
+                    a.x + (b.x - a.x) * alpha,
+                    a.y + (b.y - a.y) * alpha,
+                    b.heading,
+                ),
+                color,
+            })
+            .collect();
+
+        // Fade obstacles that hide a runner (the M2 occlusion rule), on the render side only.
+        let feet: Vec<Vec3> = runners
+            .iter()
+            .map(|r| {
+                r.transform
+                    .transform_point3(Vec3::NEG_Y * (view::RUNNER_HEIGHT / 2.0))
+            })
+            .collect();
+        let hiding = view::occluders(&self.world, &self.camera, &feet);
+        let ease = 1.0 - (-FADE_RATE * dt.as_secs_f32()).exp();
+        for (i, a) in self.fade.iter_mut().enumerate() {
+            let target = if hiding.binary_search(&i).is_ok() {
+                view::FADED_ALPHA
+            } else {
+                1.0
+            };
+            *a += (target - *a) * ease;
+        }
         let mut instances = self.statics.clone();
-        instances.extend(
-            self.prev
-                .runners
-                .iter()
-                .zip(&self.sim.runners)
-                .zip(RUNNER_COLORS)
-                .map(|((a, b), color)| Instance {
-                    mesh: runner_mesh,
-                    // Heading is not interpolated: it wraps, and one tick of turn is invisible.
-                    transform: view::runner_transform(
-                        a.x + (b.x - a.x) * alpha,
-                        a.y + (b.y - a.y) * alpha,
-                        b.heading,
-                    ),
-                    color,
-                }),
-        );
+        for (inst, a) in instances[FIRST_OBSTACLE..].iter_mut().zip(&self.fade) {
+            // Snap to opaque when nearly there, so it returns to the opaque draw path.
+            inst.color[3] = if *a > 0.995 { 1.0 } else { *a };
+        }
+        instances.extend(runners);
+
         let scene = Scene {
             clear: CLEAR,
             camera: self.camera,
             sun: self.sun,
+            lines: if self.show_colliders {
+                &self.collider_lines
+            } else {
+                &[]
+            },
             instances: &instances,
         };
         match renderer.render(&scene) {
@@ -153,8 +202,14 @@ impl App for Game {
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
     let arena = Arena::from_ron(GREYBOX)?;
+    let world = arena.world()?;
     let sim = ToySim::new(SEED);
     let game = Game {
+        collider_lines: view::collider_lines(&world),
+        world,
+        show_colliders: false,
+        f1_was_down: false,
+        fade: vec![1.0; arena.obstacles.len()],
         camera: view::camera(&arena),
         sun: view::sun(&arena),
         arena,

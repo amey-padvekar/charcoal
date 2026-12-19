@@ -5,12 +5,19 @@
 //! so meshes and colliders cannot drift apart.
 
 use charcoal_math::{Mat4, Quat, Vec2, Vec3};
-use charcoal_renderer::{MeshData, OrthoCamera, Sun};
+use charcoal_physics::StaticWorld;
+use charcoal_renderer::{Line, MeshData, OrthoCamera, Sun};
 
 use crate::arena::{Arena, FLOOR_DEPTH, Shape};
 
-/// Runner stand-in: a box 0.7 m along its heading, 0.5 m wide, 1.8 m tall.
-pub const RUNNER_HALF: Vec3 = Vec3::new(0.35, 0.9, 0.25);
+/// Runner stand-in: an upright capsule.
+pub const RUNNER_RADIUS: f32 = 0.3;
+pub const RUNNER_HEIGHT: f32 = 1.8;
+
+/// Opacity of an obstacle that hides a runner from the camera.
+pub const FADED_ALPHA: f32 = 0.3;
+
+const COLLIDER_COLOR: [f32; 4] = [0.3, 1.0, 0.45, 1.0];
 
 /// Blank space around the arena in the view, in metres.
 const MARGIN: f32 = 0.5;
@@ -53,14 +60,44 @@ pub fn arena_parts(arena: &Arena) -> Vec<Part> {
 }
 
 pub fn runner_mesh() -> MeshData {
-    mesh(&box_faces(RUNNER_HALF))
+    mesh(&capsule_faces(RUNNER_RADIUS, RUNNER_HEIGHT, 12, 3))
+}
+
+/// Collider outlines for the debug overlay, straight from the physics world.
+pub fn collider_lines(world: &StaticWorld) -> Vec<Line> {
+    world
+        .collider_edges()
+        .into_iter()
+        .map(|[a, b]| Line {
+            a,
+            b,
+            color: COLLIDER_COLOR,
+        })
+        .collect()
+}
+
+/// Indices of the obstacles that stand between the camera and any of the
+/// runners (given as feet positions). A runner counts as hidden if a ray
+/// toward the eye from its feet, waist or head passes through an obstacle.
+pub fn occluders(world: &StaticWorld, camera: &OrthoCamera, runners: &[Vec3]) -> Vec<usize> {
+    let toward_eye = camera.toward_eye();
+    let mut hidden: Vec<usize> = runners
+        .iter()
+        .flat_map(|feet| [0.2, 0.5, 0.9].map(|f| *feet + Vec3::Y * (f * RUNNER_HEIGHT)))
+        .flat_map(|p| world.colliders_on_ray(p, toward_eye, 100.0))
+        // Collider 0 is the floor; collider k + 1 is obstacle k.
+        .filter_map(|c| c.checked_sub(1))
+        .collect();
+    hidden.sort_unstable();
+    hidden.dedup();
+    hidden
 }
 
 /// Places a toy-sim runner: sim (x, y) is world (x, -z), heading 0 faces +X.
 pub fn runner_transform(x: f32, y: f32, heading: f32) -> Mat4 {
     Mat4::from_rotation_translation(
         Quat::from_rotation_y(heading),
-        Vec3::new(x, RUNNER_HALF.y, -y),
+        Vec3::new(x, RUNNER_HEIGHT / 2.0, -y),
     )
 }
 
@@ -73,7 +110,7 @@ fn top(arena: &Arena) -> f32 {
             let (Shape::Box { half } | Shape::Ramp { half }) = o.shape;
             o.at[1] + half[1]
         })
-        .fold(2.0 * RUNNER_HALF.y, f32::max)
+        .fold(RUNNER_HEIGHT, f32::max)
 }
 
 /// The sun, casting shadows over the whole floor and everything on it.
@@ -126,6 +163,47 @@ fn shape_faces(shape: Shape) -> Vec<Vec<Vec3>> {
         Shape::Box { half } => box_faces(Vec3::from(half)),
         Shape::Ramp { half } => ramp_faces(Vec3::from(half)),
     }
+}
+
+/// Faces of an upright capsule centred on the origin: `segments` around,
+/// `cap_rings` bands per hemisphere, counter-clockwise from outside.
+fn capsule_faces(radius: f32, height: f32, segments: usize, cap_rings: usize) -> Vec<Vec<Vec3>> {
+    use core::f32::consts::{FRAC_PI_2, TAU};
+    let half_cylinder = height / 2.0 - radius;
+    // (y, ring radius) from the bottom pole to the top pole.
+    let mut rings = Vec::new();
+    for (sign, centre) in [(-1.0, -half_cylinder), (1.0, half_cylinder)] {
+        for i in 0..=cap_rings {
+            // Bottom: pole up to the equator; top: equator up to the pole.
+            let k = if sign < 0.0 { cap_rings - i } else { i };
+            let (s, c) = (k as f32 / cap_rings as f32 * FRAC_PI_2).sin_cos();
+            rings.push((centre + sign * radius * s, radius * c));
+        }
+    }
+    let point = |(y, r): (f32, f32), j: usize| {
+        let (s, c) = (j as f32 / segments as f32 * TAU).sin_cos();
+        Vec3::new(r * c, y, r * s)
+    };
+    let mut faces = Vec::new();
+    for band in rings.windows(2) {
+        let (low, high) = (band[0], band[1]);
+        for j in 0..segments {
+            let face = [
+                point(low, j),
+                point(high, j),
+                point(high, j + 1),
+                point(low, j + 1),
+            ];
+            // At a pole two corners coincide: keep it a triangle.
+            let mut face = face.to_vec();
+            face.dedup_by(|a, b| a.distance(*b) < 1e-6);
+            if face.len() == 4 && face[0].distance(face[3]) < 1e-6 {
+                face.pop();
+            }
+            faces.push(face);
+        }
+    }
+    faces
 }
 
 /// Faces of a box centred on the origin, counter-clockwise from outside.
@@ -270,10 +348,56 @@ mod tests {
     }
 
     #[test]
+    fn capsule_faces_wind_outward_and_span_its_height() {
+        let faces = capsule_faces(RUNNER_RADIUS, RUNNER_HEIGHT, 12, 3);
+        assert_outward(&faces);
+        let ys = faces.concat().into_iter().map(|p| p.y);
+        let (lo, hi) = ys.fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(y), h.max(y)));
+        assert!((lo + RUNNER_HEIGHT / 2.0).abs() < 1e-5 && (hi - RUNNER_HEIGHT / 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn overlay_edges_lie_on_the_meshes() {
+        let arena = Arena::from_ron(GREYBOX).unwrap();
+        let world = arena.world().unwrap();
+        let corners: Vec<Vec3> = arena_parts(&arena)
+            .iter()
+            .enumerate()
+            // Part 1 is the play-area plate, which has no collider.
+            .filter(|(i, _)| *i != 1)
+            .flat_map(|(_, p)| {
+                p.mesh
+                    .positions()
+                    .map(|v| p.transform.transform_point3(v))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for line in collider_lines(&world) {
+            for end in [line.a, line.b] {
+                assert!(
+                    corners.iter().any(|c| c.distance(end) < 1e-4),
+                    "collider corner {end} has no mesh corner"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tall_block_hides_a_runner_behind_it() {
+        let arena = Arena::from_ron(GREYBOX).unwrap();
+        let world = arena.world().unwrap();
+        let cam = camera(&arena);
+        // Obstacle 0 is the 3 m centre block at the origin; the eye is on +X+Z.
+        assert!(occluders(&world, &cam, &[Vec3::new(-1.3, 0.0, -1.3)]).contains(&0));
+        // Open floor near the camera-side edge: nothing hides the runner.
+        assert!(occluders(&world, &cam, &[Vec3::new(0.0, 0.0, 4.5)]).is_empty());
+    }
+
+    #[test]
     fn runner_stands_on_floor_facing_its_heading() {
         let m = runner_transform(1.0, 2.0, 0.0);
         assert_eq!(
-            m.transform_point3(Vec3::new(0.0, -RUNNER_HALF.y, 0.0)),
+            m.transform_point3(Vec3::new(0.0, -RUNNER_HEIGHT / 2.0, 0.0)),
             Vec3::new(1.0, 0.0, -2.0)
         );
         // Heading a quarter turn: sim +y, which is world -Z.
