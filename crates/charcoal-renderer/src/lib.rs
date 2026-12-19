@@ -322,12 +322,14 @@ impl<W: RenderTarget> Renderer<W> {
         self.gpu.resize(width, height);
     }
 
-    /// Draws and presents one frame. Frames the window cannot show right now
-    /// (occluded, timed out, outdated) are skipped, not reported as errors.
+    /// Draws and presents one frame; returns whether it was presented.
+    /// Frames the window cannot show right now (occluded, timed out,
+    /// outdated, surface lost) are skipped, not reported as errors. A skipped
+    /// frame does not wait for vsync, so the caller should pace itself.
     ///
     /// # Panics
     /// If an instance names a mesh or glyph material this renderer did not create.
-    pub fn render(&mut self, scene: &Scene) -> Result<(), RenderError> {
+    pub fn render(&mut self, scene: &Scene) -> Result<bool, RenderError> {
         let texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
@@ -336,11 +338,11 @@ impl<W: RenderTarget> Renderer<W> {
                 t
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
+                return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Outdated => {
                 self.surface.configure(&self.gpu.device, &self.config);
-                return Ok(());
+                return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Lost => {
                 tracing::warn!("surface lost; recreating");
@@ -354,7 +356,7 @@ impl<W: RenderTarget> Renderer<W> {
                     return Err(RenderError::UnsupportedSurface);
                 }
                 self.surface.configure(&self.gpu.device, &self.config);
-                return Ok(());
+                return Ok(false);
             }
             wgpu::CurrentSurfaceTexture::Validation => return Err(RenderError::Validation),
         };
@@ -364,7 +366,7 @@ impl<W: RenderTarget> Renderer<W> {
         let encoder = self.gpu.encode(scene, &view);
         self.gpu.queue.submit([encoder.finish()]);
         self.gpu.queue.present(texture);
-        Ok(())
+        Ok(true)
     }
 }
 

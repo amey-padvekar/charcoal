@@ -78,6 +78,8 @@ const CLEAR: [f32; 4] = [0.02, 0.024, 0.04, 1.0];
 const FADE_RATE: f32 = 12.0;
 /// Static instances before the obstacles: the floor slab and the play-area plate.
 const FIRST_OBSTACLE: usize = 2;
+/// Pause after a frame the window could not show, about one 60 Hz frame.
+const SKIPPED_FRAME_WAIT: Duration = Duration::from_millis(16);
 /// How fast the camera orbits to a new view, per second (exponential approach).
 const ORBIT_RATE: f32 = 14.0;
 const RUNNER_COLORS: [[f32; 4]; 2] = [[0.95, 0.55, 0.15, 1.0], [0.2, 0.7, 0.95, 1.0]];
@@ -282,7 +284,13 @@ impl App for Game {
             instances: &instances,
         };
         match renderer.render(&scene) {
-            Ok(()) => Flow::Continue,
+            Ok(true) => Flow::Continue,
+            Ok(false) => {
+                // Not shown (window hidden or minimized): no vsync wait, so
+                // pace the loop here instead of spinning a core.
+                std::thread::sleep(SKIPPED_FRAME_WAIT);
+                Flow::Continue
+            }
             Err(e) => {
                 tracing::error!("render failed: {e}");
                 Flow::Exit
