@@ -1,6 +1,6 @@
 //! Headless glyph-look snapshot of the greybox arena (TS_ENGINE_LOOK.md §11).
 //!
-//! Renders the arena with two runners off-screen, reads the cell grid back
+//! Renders the arena with two runners and their height rings off-screen, reads the cell grid back
 //! and compares it with the committed text snapshot. Different GPUs may round
 //! a few cells across a ramp step, so a small share of differing cells is
 //! allowed. Without any GPU adapter (some CI machines) the test is skipped.
@@ -51,6 +51,13 @@ fn greybox_glyph_grid_matches_snapshot() {
     for i in view::occluders(&world, &camera, &feet) {
         instances[i + 2].color[3] = view::FADED_ALPHA;
     }
+    let ring = gpu.add_mesh(&view::ring_mesh());
+    instances.extend(feet.iter().map(|f| Instance {
+        mesh: ring,
+        transform: view::height_ring(&world, *f).unwrap(),
+        color: [0.95, 0.55, 0.15, 1.0],
+        material: view::MARKER,
+    }));
     let runner = gpu.add_mesh(&view::runner_mesh());
     instances.extend(feet.iter().map(|f| Instance {
         mesh: runner,

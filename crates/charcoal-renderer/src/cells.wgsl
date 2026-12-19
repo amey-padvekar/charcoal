@@ -8,7 +8,7 @@ struct GlyphGlobals {
     grid: vec4<u32>,
     // outline code, samples per cell, unused, unused.
     misc: vec4<u32>,
-    // Per material: ramp start, ramp length, character (0 or 1), exposure.
+    // Per material: ramp start, ramp length, flags (1 character, 2 effect), exposure.
     materials: array<vec4<f32>, 64>,
 };
 
@@ -30,8 +30,19 @@ fn material_at(texel: vec2<i32>) -> u32 {
     return u32(round(textureLoad(tex_b, texel, 0).a * 255.0));
 }
 
+fn flags(m: u32) -> u32 {
+    if m == NONE {
+        return 0u;
+    }
+    return u32(g.materials[m].z);
+}
+
 fn is_character(m: u32) -> bool {
-    return m != NONE && g.materials[m].z > 0.5;
+    return (flags(m) & 1u) != 0u;
+}
+
+fn is_effect(m: u32) -> bool {
+    return (flags(m) & 2u) != 0u;
 }
 
 // The material that wins a cell: the most common one among its samples,
@@ -40,6 +51,13 @@ fn cell_material(cell: vec2<i32>) -> u32 {
     let n = i32(g.misc.y);
     var best = NONE;
     var best_count = 0;
+    // An effect wins the cell however few samples it covers.
+    for (var i = 0; i < n * n; i++) {
+        let m = material_at(cell * n + vec2<i32>(i % n, i / n));
+        if is_effect(m) {
+            return m;
+        }
+    }
     for (var i = 0; i < n * n; i++) {
         let m = material_at(cell * n + vec2<i32>(i % n, i / n));
         var count = 0;

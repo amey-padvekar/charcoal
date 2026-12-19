@@ -33,6 +33,7 @@ const OBSTACLE_COLOR: [f32; 4] = [0.55, 0.56, 0.6, 1.0];
 pub const GROUND: MaterialId = MaterialId(1);
 pub const STONE: MaterialId = MaterialId(2);
 pub const RUNNER: MaterialId = MaterialId(3);
+pub const MARKER: MaterialId = MaterialId(4);
 
 /// Glyph materials for the glyph look (TS_ENGINE_LOOK.md §4, §5).
 pub fn glyph_materials() -> Vec<GlyphMaterial> {
@@ -41,17 +42,27 @@ pub fn glyph_materials() -> Vec<GlyphMaterial> {
         GlyphMaterial {
             ramp: "    ..,`':;\"".into(),
             character: false,
+            effect: false,
             exposure: 1.0,
         },
         GlyphMaterial {
             ramp: ".,:;-=+*%#&8$@MWB".into(),
             character: false,
+            effect: false,
             exposure: 1.5,
         },
         // Characters read brighter and more detailed than the world.
         GlyphMaterial {
             ramp: ".`',:;-~=+*co%#".into(),
             character: true,
+            effect: false,
+            exposure: 3.0,
+        },
+        // Height rings: an effect, so a thin ring still wins its cells.
+        GlyphMaterial {
+            ramp: "+*o%#@".into(),
+            character: false,
+            effect: true,
             exposure: 3.0,
         },
     ]
@@ -92,6 +103,42 @@ pub fn arena_parts(arena: &Arena) -> Vec<Part> {
 
 pub fn runner_mesh() -> MeshData {
     mesh(&capsule_faces(RUNNER_RADIUS, RUNNER_HEIGHT, 12, 3))
+}
+
+/// Height ring: a flat band around the spot under a runner, a little wider
+/// than the runner, so its offset from the body shows height.
+pub fn ring_mesh() -> MeshData {
+    const SEGMENTS: usize = 24;
+    let (inner, outer) = (RUNNER_RADIUS + 0.08, RUNNER_RADIUS + 0.22);
+    let at = |r: f32, j: usize| {
+        let (s, c) = (j as f32 / SEGMENTS as f32 * core::f32::consts::TAU).sin_cos();
+        Vec3::new(r * c, 0.0, r * s)
+    };
+    let faces: Vec<Vec<Vec3>> = (0..SEGMENTS)
+        .map(|j| {
+            vec![
+                at(outer, j),
+                at(inner, j),
+                at(inner, j + 1),
+                at(outer, j + 1),
+            ]
+        })
+        .collect();
+    mesh(&faces)
+}
+
+/// Where to draw a runner's height ring: on the first surface below its
+/// feet, tilted to that surface and lifted 2 cm so it never z-fights.
+/// `None` when nothing is below (off the arena).
+pub fn height_ring(world: &StaticWorld, feet: Vec3) -> Option<Mat4> {
+    // Start just above the feet, so standing on a surface finds that surface.
+    let origin = feet + Vec3::Y * 0.05;
+    let hit = world.cast_ray(origin, Vec3::NEG_Y, 100.0)?;
+    let ground = origin + Vec3::NEG_Y * hit.distance;
+    Some(Mat4::from_rotation_translation(
+        Quat::from_rotation_arc(Vec3::Y, hit.normal),
+        ground + hit.normal * 0.02,
+    ))
 }
 
 /// Collider outlines for the debug overlay, straight from the physics world.
@@ -411,6 +458,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn height_ring_lands_on_what_is_below() {
+        let arena = Arena::from_ron(GREYBOX).unwrap();
+        let world = arena.world().unwrap();
+        let ground = |m: Mat4| m.transform_point3(Vec3::ZERO);
+        let up = |m: Mat4| m.transform_vector3(Vec3::Y);
+        // Open floor: on the floor, flat.
+        let floor = height_ring(&world, Vec3::new(0.0, 0.0, 4.5)).unwrap();
+        assert!(ground(floor).distance(Vec3::new(0.0, 0.02, 4.5)) < 1e-4);
+        // In the air above the 3 m centre block: on the block top, not the floor.
+        let block = height_ring(&world, Vec3::new(0.0, 5.0, 0.0)).unwrap();
+        assert!((ground(block).y - 3.02).abs() < 1e-4);
+        // On the ramp at (3.5, _, 0.5): tilted to the slope.
+        let ramp = height_ring(&world, Vec3::new(3.5, 2.0, 0.5)).unwrap();
+        assert!(
+            up(ramp).y < 0.95 && up(ramp).z < 0.0,
+            "ring follows the slope"
+        );
+        // Off the arena: nothing below.
+        assert!(height_ring(&world, Vec3::new(20.0, 0.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn ring_faces_up_and_surrounds_the_runner() {
+        let mesh = ring_mesh();
+        let tris: Vec<Vec3> = mesh.positions().collect();
+        for t in tris.chunks(3) {
+            assert!((t[1] - t[0]).cross(t[2] - t[0]).y > 0.0, "ring faces up");
+        }
+        assert!(
+            tris.iter()
+                .all(|p| p.y == 0.0 && p.length() > RUNNER_RADIUS)
+        );
     }
 
     #[test]

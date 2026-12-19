@@ -80,7 +80,8 @@ struct Game {
     renderer: Option<Renderer<Window>>,
     /// Static arena instances, uploaded once at start.
     statics: Vec<Instance>,
-    runner_mesh: Option<MeshId>,
+    /// Runner capsule and height ring, uploaded at start.
+    meshes: Option<(MeshId, MeshId)>,
     clock: FixedClock,
     last_frame: Instant,
     prev: ToySim,
@@ -100,7 +101,10 @@ impl App for Game {
                 material: p.material,
             })
             .collect();
-        self.runner_mesh = Some(renderer.add_mesh(&view::runner_mesh()));
+        self.meshes = Some((
+            renderer.add_mesh(&view::runner_mesh()),
+            renderer.add_mesh(&view::ring_mesh()),
+        ));
         self.renderer = Some(renderer);
         self.last_frame = Instant::now();
         Ok(())
@@ -141,7 +145,8 @@ impl App for Game {
             self.sim.step(&inputs);
         }
 
-        let (Some(renderer), Some(runner_mesh)) = (&mut self.renderer, self.runner_mesh) else {
+        let (Some(renderer), Some((runner_mesh, ring_mesh))) = (&mut self.renderer, self.meshes)
+        else {
             return Flow::Continue;
         };
         let alpha = self.clock.alpha();
@@ -187,7 +192,21 @@ impl App for Game {
             // Snap to opaque when nearly there, so it returns to the opaque draw path.
             inst.color[3] = if *a > 0.995 { 1.0 } else { *a };
         }
+        // Height rings: on whatever is below each runner, in its colour.
+        let rings: Vec<Instance> = feet
+            .iter()
+            .zip(&runners)
+            .filter_map(|(f, r)| {
+                view::height_ring(&self.world, *f).map(|transform| Instance {
+                    mesh: ring_mesh,
+                    transform,
+                    color: r.color,
+                    material: view::MARKER,
+                })
+            })
+            .collect();
         instances.extend(runners);
+        instances.extend(rings);
 
         let scene = Scene {
             clear: CLEAR,
@@ -228,7 +247,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         arena,
         renderer: None,
         statics: Vec::new(),
-        runner_mesh: None,
+        meshes: None,
         clock: FixedClock::default_60hz(),
         last_frame: Instant::now(),
         prev: sim.clone(),

@@ -29,6 +29,9 @@ pub struct GlyphMaterial {
     pub ramp: String,
     /// Characters get silhouette outlines where they meet anything else.
     pub character: bool,
+    /// Effects win any cell they touch, over nearer surfaces and with little
+    /// coverage (spec §5): markers, slashes, sparks.
+    pub effect: bool,
     /// Brightness multiplier before choosing a glyph (spec: 3 for characters).
     pub exposure: f32,
 }
@@ -73,6 +76,7 @@ impl Atlas {
         let fallback = GlyphMaterial {
             ramp: LUMINANCE.into(),
             character: false,
+            effect: false,
             exposure: 1.0,
         };
         for m in std::iter::once(&fallback).chain(materials) {
@@ -181,6 +185,7 @@ mod tests {
             &[GlyphMaterial {
                 ramp: "@.#:.".into(),
                 character: true,
+                effect: false,
                 exposure: 3.0,
             }],
         )

@@ -59,7 +59,7 @@ struct GlyphGlobals {
     grid: [u32; 4],
     /// outline code, samples per cell, unused, unused.
     misc: [u32; 4],
-    /// Per material: ramp start, ramp length, character (0 or 1), exposure.
+    /// Per material: ramp start, ramp length, flags (1 character, 2 effect), exposure.
     materials: [[f32; 4]; MAX_MATERIALS],
 }
 
@@ -199,6 +199,7 @@ impl Gpu {
         let fallback = GlyphMaterial {
             ramp: String::new(),
             character: false,
+            effect: false,
             exposure: 1.0,
         };
         for (i, m) in std::iter::once(&fallback).chain(materials).enumerate() {
@@ -206,7 +207,7 @@ impl Gpu {
             table[i] = [
                 f32::from(start),
                 f32::from(len),
-                f32::from(u8::from(m.character)),
+                f32::from(u8::from(m.character) | u8::from(m.effect) << 1),
                 m.exposure,
             ];
         }
