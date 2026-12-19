@@ -1,4 +1,6 @@
-//! Chase runner. M1: two toy runners on one keyboard, drawn as squares.
+//! Chase runner. M2: two toy runners on one keyboard, drawn as boxes in the
+//! greybox arena under the isometric camera. The toy runners do not collide
+//! with obstacles yet (M3 brings the controller).
 //!
 //! Player 1: WASD, Left Shift to sprint. Player 2: arrow keys, Right Shift.
 //! Escape quits. The simulation ticks at a fixed 60 Hz; drawing interpolates
@@ -9,12 +11,13 @@ use std::time::Instant;
 
 use charcoal_core::{FixedClock, InputFrame, Simulation};
 use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
-use charcoal_renderer::{Frame, Renderer, Square};
+use charcoal_renderer::{Instance, MeshId, OrthoCamera, Renderer, Scene, Sun};
 use chase::ToySim;
+use chase::arena::{Arena, GREYBOX};
+use chase::view;
 
 const SEED: u64 = 1;
 const SPRINT_BIT: u16 = 1;
-const ARENA_HALF: f32 = 6.0;
 
 struct Layout {
     up: Key,
@@ -53,8 +56,17 @@ fn sample(keys: &Keyboard, l: &Layout) -> InputFrame {
     }
 }
 
+const CLEAR: [f32; 4] = [0.02, 0.024, 0.04, 1.0];
+const RUNNER_COLORS: [[f32; 4]; 2] = [[0.95, 0.55, 0.15, 1.0], [0.2, 0.7, 0.95, 1.0]];
+
 struct Game {
+    arena: Arena,
+    camera: OrthoCamera,
+    sun: Sun,
     renderer: Option<Renderer<Window>>,
+    /// Static arena instances, uploaded once at start.
+    statics: Vec<Instance>,
+    runner_mesh: Option<MeshId>,
     clock: FixedClock,
     last_frame: Instant,
     prev: ToySim,
@@ -64,7 +76,17 @@ struct Game {
 impl App for Game {
     fn start(&mut self, window: Window) -> Result<(), Box<dyn Error>> {
         let (w, h) = window.size();
-        self.renderer = Some(Renderer::new(window, w, h)?);
+        let mut renderer = Renderer::new(window, w, h)?;
+        self.statics = view::arena_parts(&self.arena)
+            .into_iter()
+            .map(|p| Instance {
+                mesh: renderer.add_mesh(&p.mesh),
+                transform: p.transform,
+                color: p.color,
+            })
+            .collect();
+        self.runner_mesh = Some(renderer.add_mesh(&view::runner_mesh()));
+        self.renderer = Some(renderer);
         self.last_frame = Instant::now();
         Ok(())
     }
@@ -90,35 +112,35 @@ impl App for Game {
             self.sim.step(&inputs);
         }
 
+        let (Some(renderer), Some(runner_mesh)) = (&mut self.renderer, self.runner_mesh) else {
+            return Flow::Continue;
+        };
         let alpha = self.clock.alpha();
-        let colors = [[0.95, 0.55, 0.15, 1.0], [0.2, 0.7, 0.95, 1.0]];
-        let mut squares = vec![Square {
-            center: [0.0, 0.0],
-            half_size: ARENA_HALF,
-            color: [0.06, 0.07, 0.1, 1.0],
-        }];
-        squares.extend(
+        let mut instances = self.statics.clone();
+        instances.extend(
             self.prev
                 .runners
                 .iter()
                 .zip(&self.sim.runners)
-                .zip(colors)
-                .map(|((a, b), color)| Square {
-                    center: [a.x + (b.x - a.x) * alpha, a.y + (b.y - a.y) * alpha],
-                    half_size: 0.3,
+                .zip(RUNNER_COLORS)
+                .map(|((a, b), color)| Instance {
+                    mesh: runner_mesh,
+                    // Heading is not interpolated: it wraps, and one tick of turn is invisible.
+                    transform: view::runner_transform(
+                        a.x + (b.x - a.x) * alpha,
+                        a.y + (b.y - a.y) * alpha,
+                        b.heading,
+                    ),
                     color,
                 }),
         );
-
-        let Some(renderer) = &mut self.renderer else {
-            return Flow::Continue;
+        let scene = Scene {
+            clear: CLEAR,
+            camera: self.camera,
+            sun: self.sun,
+            instances: &instances,
         };
-        let frame = Frame {
-            clear: [0.02, 0.024, 0.04, 1.0],
-            view_half_height: ARENA_HALF + 1.0,
-            squares: &squares,
-        };
-        match renderer.render(&frame) {
+        match renderer.render(&scene) {
             Ok(()) => Flow::Continue,
             Err(e) => {
                 tracing::error!("render failed: {e}");
@@ -130,9 +152,15 @@ impl App for Game {
 
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
+    let arena = Arena::from_ron(GREYBOX)?;
     let sim = ToySim::new(SEED);
     let game = Game {
+        camera: view::camera(&arena),
+        sun: view::sun(&arena),
+        arena,
         renderer: None,
+        statics: Vec::new(),
+        runner_mesh: None,
         clock: FixedClock::default_60hz(),
         last_frame: Instant::now(),
         prev: sim.clone(),

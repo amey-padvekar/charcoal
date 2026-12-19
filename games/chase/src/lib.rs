@@ -1,11 +1,13 @@
 //! Chase-tag game.
 //!
-//! `arena` loads the RON arena and builds its static colliders. The rest is
+//! `arena` loads the RON arena and builds its static colliders; `view` turns
+//! it into greybox meshes and the isometric camera. The rest is
 //! a toy simulation that exercises the determinism
 //! rules (ADR-0001 D5, D6): transcendental float maths through `libm`, the
 //! seeded RNG, and per-tick checksums. The real `SimState` replaces it in M3.
 
 pub mod arena;
+pub mod view;
 
 use charcoal_core::{Checksum, InputFrame, Pcg32, Simulation};
 

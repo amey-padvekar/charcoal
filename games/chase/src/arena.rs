@@ -10,7 +10,7 @@ use serde::Deserialize;
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Floor slab thickness below y = 0.
-const FLOOR_DEPTH: f32 = 0.5;
+pub const FLOOR_DEPTH: f32 = 0.5;
 
 /// The arena the game ships with today.
 pub const GREYBOX: &str = include_str!("../assets/arenas/greybox.ron");

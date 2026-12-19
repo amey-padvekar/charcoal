@@ -284,6 +284,7 @@ name = "charcoal-renderer"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "charcoal-math",
  "pollster",
  "raw-window-handle",
  "thiserror 2.0.21",
