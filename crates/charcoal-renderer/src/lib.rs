@@ -300,6 +300,17 @@ impl<W: RenderTarget> Renderer<W> {
         self.gpu.add_mesh(mesh)
     }
 
+    /// Vsync is on by default. Off, frames present as fast as they render,
+    /// which shows the real frame cost (and may tear).
+    pub fn set_vsync(&mut self, on: bool) {
+        self.config.present_mode = if on {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        self.surface.configure(&self.gpu.device, &self.config);
+    }
+
     /// Call when the window's drawable size changes. Zero sizes (minimized) are ignored.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {

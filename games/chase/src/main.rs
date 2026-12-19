@@ -1,13 +1,15 @@
-//! Chase runner. M2: two toy runners on one keyboard, drawn as boxes in the
-//! greybox arena under the isometric camera. The toy runners do not collide
-//! with obstacles yet (M3 brings the controller).
+//! Chase runner. M2: two toy runners on one keyboard, drawn as capsules in
+//! the greybox arena under the isometric camera. The toy runners do not
+//! collide with obstacles yet (M3 brings the controller).
 //!
 //! Player 1: WASD, Left Shift to sprint. Player 2: arrow keys, Right Shift.
-//! G switches between the glyph and lit looks; F1 toggles the collider overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing interpolates
-//! between the last two ticks.
+//! G switches between the glyph and lit looks; F1 toggles the collider
+//! overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing
+//! interpolates between the last two ticks. Frame rate is logged once a
+//! second; `CHARCOAL_VSYNC=0` turns vsync off to show the real frame cost.
 
 use std::error::Error;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use charcoal_core::{FixedClock, InputFrame, Simulation};
 use charcoal_math::Vec3;
@@ -65,6 +67,33 @@ const FADE_RATE: f32 = 12.0;
 const FIRST_OBSTACLE: usize = 2;
 const RUNNER_COLORS: [[f32; 4]; 2] = [[0.95, 0.55, 0.15, 1.0], [0.2, 0.7, 0.95, 1.0]];
 
+/// Logs frame rate once a second: frames, average and worst frame time.
+#[derive(Default)]
+struct FpsCounter {
+    frames: u32,
+    elapsed: Duration,
+    worst: Duration,
+}
+
+impl FpsCounter {
+    fn frame(&mut self, dt: Duration, look: Look) {
+        self.frames += 1;
+        self.elapsed += dt;
+        self.worst = self.worst.max(dt);
+        if self.elapsed >= Duration::from_secs(1) {
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            tracing::info!(
+                fps = format_args!("{:.1}", f64::from(self.frames) / self.elapsed.as_secs_f64()),
+                avg_ms = format_args!("{:.2}", ms(self.elapsed) / f64::from(self.frames)),
+                worst_ms = format_args!("{:.2}", ms(self.worst)),
+                ?look,
+                "frame rate"
+            );
+            *self = Self::default();
+        }
+    }
+}
+
 struct Game {
     arena: Arena,
     world: StaticWorld,
@@ -84,6 +113,7 @@ struct Game {
     meshes: Option<(MeshId, MeshId)>,
     clock: FixedClock,
     last_frame: Instant,
+    fps: FpsCounter,
     prev: ToySim,
     sim: ToySim,
 }
@@ -101,6 +131,10 @@ impl App for Game {
                 material: p.material,
             })
             .collect();
+        // For measuring frame cost: CHARCOAL_VSYNC=0 presents without waiting for the display.
+        if std::env::var("CHARCOAL_VSYNC").is_ok_and(|v| v == "0") {
+            renderer.set_vsync(false);
+        }
         self.meshes = Some((
             renderer.add_mesh(&view::runner_mesh()),
             renderer.add_mesh(&view::ring_mesh()),
@@ -135,6 +169,7 @@ impl App for Game {
 
         let now = Instant::now();
         let dt = now - self.last_frame;
+        self.fps.frame(dt, self.look);
         let ticks = self.clock.advance(dt);
         self.last_frame = now;
 
@@ -250,6 +285,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         meshes: None,
         clock: FixedClock::default_60hz(),
         last_frame: Instant::now(),
+        fps: FpsCounter::default(),
         prev: sim.clone(),
         sim,
     };
