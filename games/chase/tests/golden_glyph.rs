@@ -66,7 +66,7 @@ fn greybox_glyph_grid_matches_snapshot() {
     let runner = gpu.add_mesh(&view::runner_mesh());
     instances.extend(feet.iter().map(|f| Instance {
         mesh: runner,
-        transform: view::runner_transform(f.x, -f.z, 0.0),
+        transform: view::runner_transform(*f, 0.0),
         color: [0.95, 0.55, 0.15, 1.0],
         material: view::RUNNER,
     }));

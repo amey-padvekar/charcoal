@@ -1,8 +1,9 @@
-//! Chase runner. M2: two toy runners on one keyboard, drawn as capsules in
-//! the greybox arena under the isometric camera. The toy runners do not
-//! collide with obstacles yet (M3 brings the controller).
+//! Chase runner. M3: two runners on one keyboard, moved by the kinematic
+//! controller in the greybox arena under the isometric camera. Movement is
+//! camera-relative: up runs away from the camera.
 //!
-//! Player 1: WASD, Left Shift to sprint. Player 2: arrow keys, Right Shift.
+//! Player 1: WASD, Left Shift to sprint, Space to jump. Player 2: arrow
+//! keys, Right Shift to sprint, Enter to jump.
 //! G switches between the glyph and lit looks; F1 toggles the collider
 //! overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing
 //! interpolates between the last two ticks. Frame rate is logged once a
@@ -16,12 +17,12 @@ use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
 use charcoal_renderer::{Instance, Line, Look, MeshId, OrthoCamera, Renderer, Scene, Sun};
-use chase::ToySim;
 use chase::arena::{Arena, GREYBOX};
+use chase::runner::{JUMP_BIT, SPRINT_BIT, TUNING, Tuning};
 use chase::view;
+use chase::{ChaseSim, SimState};
 
 const SEED: u64 = 1;
-const SPRINT_BIT: u16 = 1;
 
 struct Layout {
     up: Key,
@@ -29,6 +30,7 @@ struct Layout {
     left: Key,
     right: Key,
     sprint: Key,
+    jump: Key,
 }
 
 const PLAYER_1: Layout = Layout {
@@ -37,6 +39,7 @@ const PLAYER_1: Layout = Layout {
     left: Key::A,
     right: Key::D,
     sprint: Key::ShiftLeft,
+    jump: Key::Space,
 };
 
 const PLAYER_2: Layout = Layout {
@@ -45,16 +48,14 @@ const PLAYER_2: Layout = Layout {
     left: Key::Left,
     right: Key::Right,
     sprint: Key::ShiftRight,
+    jump: Key::Enter,
 };
 
 fn sample(keys: &Keyboard, l: &Layout) -> InputFrame {
     let axis = |neg: Key, pos: Key| (keys.is_down(pos) as i8 - keys.is_down(neg) as i8) * 127;
+    let bit = |key: Key, bit: u16| if keys.is_down(key) { bit } else { 0 };
     InputFrame {
-        buttons: if keys.is_down(l.sprint) {
-            SPRINT_BIT
-        } else {
-            0
-        },
+        buttons: bit(l.sprint, SPRINT_BIT) | bit(l.jump, JUMP_BIT),
         move_x: axis(l.left, l.right),
         move_y: axis(l.down, l.up),
     }
@@ -114,8 +115,8 @@ struct Game {
     clock: FixedClock,
     last_frame: Instant,
     fps: FpsCounter,
-    prev: ToySim,
-    sim: ToySim,
+    prev: SimState,
+    sim: ChaseSim,
 }
 
 impl App for Game {
@@ -176,7 +177,7 @@ impl App for Game {
         // Input is sampled per tick, not per frame (ADR-0001 D6).
         let inputs = [sample(keys, &PLAYER_1), sample(keys, &PLAYER_2)];
         for _ in 0..ticks {
-            self.prev = self.sim.clone();
+            self.prev = self.sim.state.clone();
             self.sim.step(&inputs);
         }
 
@@ -189,16 +190,12 @@ impl App for Game {
             .prev
             .runners
             .iter()
-            .zip(&self.sim.runners)
+            .zip(&self.sim.state.runners)
             .zip(RUNNER_COLORS)
             .map(|((a, b), color)| Instance {
                 mesh: runner_mesh,
                 // Heading is not interpolated: it wraps, and one tick of turn is invisible.
-                transform: view::runner_transform(
-                    a.x + (b.x - a.x) * alpha,
-                    a.y + (b.y - a.y) * alpha,
-                    b.heading,
-                ),
+                transform: view::runner_transform(a.feet.lerp(b.feet, alpha), b.heading),
                 color,
                 material: view::RUNNER,
             })
@@ -269,7 +266,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
     let arena = Arena::from_ron(GREYBOX)?;
     let world = arena.world()?;
-    let sim = ToySim::new(SEED);
+    let sim = ChaseSim::new(&arena, Tuning::from_ron(TUNING)?, SEED)?;
     let game = Game {
         collider_lines: view::collider_lines(&world),
         world,
@@ -286,7 +283,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         clock: FixedClock::default_60hz(),
         last_frame: Instant::now(),
         fps: FpsCounter::default(),
-        prev: sim.clone(),
+        prev: sim.state.clone(),
         sim,
     };
     charcoal_platform::run(

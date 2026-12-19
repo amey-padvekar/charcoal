@@ -171,11 +171,11 @@ pub fn occluders(world: &StaticWorld, camera: &OrthoCamera, runners: &[Vec3]) ->
     hidden
 }
 
-/// Places a toy-sim runner: sim (x, y) is world (x, -z), heading 0 faces +X.
-pub fn runner_transform(x: f32, y: f32, heading: f32) -> Mat4 {
+/// Places a runner capsule standing on `feet`; heading 0 faces +X.
+pub fn runner_transform(feet: Vec3, heading: f32) -> Mat4 {
     Mat4::from_rotation_translation(
         Quat::from_rotation_y(heading),
-        Vec3::new(x, RUNNER_HEIGHT / 2.0, -y),
+        feet + Vec3::Y * (RUNNER_HEIGHT / 2.0),
     )
 }
 
@@ -508,14 +508,37 @@ mod tests {
 
     #[test]
     fn runner_stands_on_floor_facing_its_heading() {
-        let m = runner_transform(1.0, 2.0, 0.0);
+        let m = runner_transform(Vec3::new(1.0, 0.5, -2.0), 0.0);
         assert_eq!(
             m.transform_point3(Vec3::new(0.0, -RUNNER_HEIGHT / 2.0, 0.0)),
-            Vec3::new(1.0, 0.0, -2.0)
+            Vec3::new(1.0, 0.5, -2.0)
         );
-        // Heading a quarter turn: sim +y, which is world -Z.
+        // Heading a quarter turn faces world -Z, as the controller's atan2(-z, x).
         let fwd =
-            runner_transform(0.0, 0.0, core::f32::consts::FRAC_PI_2).transform_vector3(Vec3::X);
+            runner_transform(Vec3::ZERO, core::f32::consts::FRAC_PI_2).transform_vector3(Vec3::X);
         assert!(fwd.distance(Vec3::NEG_Z) < 1e-6);
+    }
+
+    #[test]
+    fn mesh_and_controller_agree() {
+        use crate::runner::{CAMERA_YAW, CAPSULE, wish_direction};
+        assert_eq!(RUNNER_RADIUS, CAPSULE.radius);
+        assert!((RUNNER_HEIGHT - 2.0 * (CAPSULE.half_height + CAPSULE.radius)).abs() < 1e-6);
+        // Stick right is screen right, stick up is screen up.
+        let arena = Arena::from_ron(GREYBOX).unwrap();
+        let cam = camera(&arena);
+        assert_eq!(cam.yaw, CAMERA_YAW);
+        let screen = |x: i8, y: i8| {
+            let input = charcoal_core::InputFrame {
+                buttons: 0,
+                move_x: x,
+                move_y: y,
+            };
+            cam.view().transform_vector3(wish_direction(&input))
+        };
+        let right = screen(127, 0);
+        assert!(right.x > 0.99 && right.y.abs() < 1e-5, "{right:?}");
+        let up = screen(0, 127);
+        assert!(up.y > 0.0 && up.x.abs() < 1e-5, "{up:?}");
     }
 }

@@ -7,6 +7,8 @@
 use charcoal_math::{Quat, Vec3};
 use std::collections::BTreeMap;
 
+use rapier3d::parry::query::{self, ShapeCastOptions};
+use rapier3d::parry::shape::Capsule as ParryCapsule;
 use rapier3d::prelude::{ColliderBuilder, ColliderHandle, PhysicsWorld, Pose, QueryFilter, Ray};
 
 /// The shape of one static collider, in its local frame.
@@ -32,6 +34,30 @@ pub struct RayHit {
     pub distance: f32,
     /// Outward surface normal at the hit.
     pub normal: Vec3,
+}
+
+/// An upright capsule: a vertical segment of `half_height` either side of
+/// its centre, inflated by `radius`. Total height is `2 * (half_height + radius)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Capsule {
+    pub half_height: f32,
+    pub radius: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SweepHit {
+    /// Share of the motion travelled before touching, `0..=1`.
+    pub fraction: f32,
+    /// Surface normal at the contact, pointing out of the collider.
+    pub normal: Vec3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Penetration {
+    /// Direction to push the capsule out of the collider.
+    pub normal: Vec3,
+    /// How far to push, in metres.
+    pub depth: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -118,6 +144,59 @@ impl StaticWorld {
         // The broad phase yields hits in tree order; sort for a stable result.
         hits.sort_unstable();
         hits
+    }
+
+    /// First collider a capsule centred at `center` touches while moving by
+    /// `motion`. A capsule already overlapping a collider and moving out of
+    /// it ignores that collider, so a resting capsule can slide.
+    pub fn sweep_capsule(&self, capsule: Capsule, center: Vec3, motion: Vec3) -> Option<SweepHit> {
+        let shape = ParryCapsule::new_y(capsule.half_height, capsule.radius);
+        let options = ShapeCastOptions {
+            max_time_of_impact: 1.0,
+            target_distance: 0.0,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
+        self.world
+            .cast_shape(
+                &Pose::from_translation(center),
+                motion,
+                &shape,
+                options,
+                QueryFilter::default(),
+            )
+            .map(|(_, hit)| SweepHit {
+                fraction: hit.time_of_impact,
+                // The world is shape 1 of the cast, so normal1 points out of the collider.
+                normal: hit.normal1,
+            })
+    }
+
+    /// Every collider a capsule centred at `center` overlaps, with the push
+    /// that separates it, in collider order.
+    pub fn capsule_penetrations(&self, capsule: Capsule, center: Vec3) -> Vec<Penetration> {
+        let shape = ParryCapsule::new_y(capsule.half_height, capsule.radius);
+        let pose = Pose::from_translation(center);
+        let mut hits: Vec<(usize, Penetration)> = self
+            .world
+            .intersect_shape(pose, &shape, QueryFilter::default())
+            .filter_map(|(handle, collider)| {
+                let index = self.handles.iter().position(|h| *h == handle)?;
+                // Collider first, so normal1 points out of the collider.
+                let c = query::contact(collider.position(), collider.shape(), &pose, &shape, 0.0)
+                    .ok()
+                    .flatten()?;
+                (c.dist < 0.0).then_some((
+                    index,
+                    Penetration {
+                        normal: c.normal1,
+                        depth: -c.dist,
+                    },
+                ))
+            })
+            .collect();
+        hits.sort_unstable_by_key(|(i, _)| *i);
+        hits.into_iter().map(|(_, p)| p).collect()
     }
 
     /// Outline edges of every collider in world space, from Rapier's own
@@ -313,6 +392,60 @@ mod tests {
         assert!(
             world
                 .colliders_on_ray(Vec3::ZERO, Vec3::NEG_Z, 10.0)
+                .is_empty()
+        );
+    }
+
+    const RUNNER: Capsule = Capsule {
+        half_height: 0.6,
+        radius: 0.3,
+    };
+
+    #[test]
+    fn capsule_sweep_stops_on_the_floor_and_reports_its_normal() {
+        let w =
+            StaticWorld::new(vec![unit_box_at(Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY)]).unwrap();
+        // Bottom of the capsule starts 0.5 m above the box top (y = 0).
+        let hit = w
+            .sweep_capsule(RUNNER, Vec3::new(0.0, 1.4, 0.0), Vec3::new(0.0, -1.0, 0.0))
+            .unwrap();
+        assert!((hit.fraction - 0.5).abs() < 1e-3, "{hit:?}");
+        assert!(hit.normal.distance(Vec3::Y) < 1e-3, "{hit:?}");
+        // Missing: the motion ends short of the box.
+        assert!(
+            w.sweep_capsule(RUNNER, Vec3::new(0.0, 1.4, 0.0), Vec3::new(0.0, -0.4, 0.0))
+                .is_none()
+        );
+        // Resting on the box and moving sideways: no hit, so it can slide.
+        assert!(
+            w.sweep_capsule(RUNNER, Vec3::new(0.0, 0.9, 0.0), Vec3::new(0.3, 0.0, 0.0))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn capsule_sweep_hits_a_wall_side_on() {
+        let w =
+            StaticWorld::new(vec![unit_box_at(Vec3::new(2.0, 0.5, 0.0), Quat::IDENTITY)]).unwrap();
+        let hit = w
+            .sweep_capsule(RUNNER, Vec3::new(0.0, 0.9, 0.0), Vec3::new(2.0, 0.0, 0.0))
+            .unwrap();
+        // The capsule side (x = 0.3) meets the box face (x = 1.5) after 1.2 m.
+        assert!((hit.fraction - 0.6).abs() < 1e-3, "{hit:?}");
+        assert!(hit.normal.distance(Vec3::NEG_X) < 1e-3, "{hit:?}");
+    }
+
+    #[test]
+    fn penetration_pushes_the_capsule_out() {
+        let w =
+            StaticWorld::new(vec![unit_box_at(Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY)]).unwrap();
+        // Capsule bottom 0.1 m inside the box top.
+        let p = w.capsule_penetrations(RUNNER, Vec3::new(0.0, 0.8, 0.0));
+        assert_eq!(p.len(), 1);
+        assert!(p[0].normal.distance(Vec3::Y) < 1e-3, "{p:?}");
+        assert!((p[0].depth - 0.1).abs() < 1e-3, "{p:?}");
+        assert!(
+            w.capsule_penetrations(RUNNER, Vec3::new(0.0, 1.0, 0.0))
                 .is_empty()
         );
     }

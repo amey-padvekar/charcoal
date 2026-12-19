@@ -1,106 +1,80 @@
 //! Chase-tag game.
 //!
-//! `arena` loads the RON arena and builds its static colliders; `view` turns
-//! it into greybox meshes and the isometric camera. The rest is
-//! a toy simulation that exercises the determinism
-//! rules (ADR-0001 D5, D6): transcendental float maths through `libm`, the
-//! seeded RNG, and per-tick checksums. The real `SimState` replaces it in M3.
+//! `arena` loads the RON arena and builds its static colliders; `runner` is
+//! the kinematic parkour controller; `view` turns the arena and runners into
+//! greybox meshes and the isometric camera. [`ChaseSim`] is the deterministic
+//! simulation (ADR-0001 D5, D6): [`SimState`] is everything a rollback
+//! snapshots, and the static world and tuning stay outside it.
 
 pub mod arena;
+pub mod runner;
 pub mod view;
 
 use charcoal_core::{Checksum, InputFrame, Pcg32, Simulation};
+use charcoal_math::Vec3;
+use charcoal_physics::StaticWorld;
 
-/// Arena half-extent in metres (a 12 x 12 m arena).
-const HALF_ARENA: f32 = 6.0;
-const DT: f32 = 1.0 / 60.0;
-const MAX_SPEED: f32 = 7.0;
-const TURN_RATE: f32 = 4.0;
-const SPRINT_BIT: u16 = 1;
+use arena::{Arena, ArenaError};
+use runner::{Runner, Tuning};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Runner {
-    pub x: f32,
-    pub y: f32,
-    /// Facing angle in radians.
-    pub heading: f32,
-    pub speed: f32,
-}
-
-/// Toy simulation state: everything that a rollback would snapshot.
+/// Everything a rollback would snapshot.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ToySim {
+pub struct SimState {
     pub tick: u32,
+    /// Unused by movement; chase rules (M4) draw from it.
     pub rng: Pcg32,
     pub runners: [Runner; 2],
 }
 
-impl ToySim {
-    pub fn new(seed: u64) -> Self {
-        let mut rng = Pcg32::new(seed, 0);
-        let runners = [0, 1].map(|_| Runner {
-            x: (rng.next_f32() - 0.5) * HALF_ARENA,
-            y: (rng.next_f32() - 0.5) * HALF_ARENA,
-            heading: rng.next_f32() * core::f32::consts::TAU,
-            speed: 0.0,
-        });
-        Self {
-            tick: 0,
-            rng,
-            runners,
-        }
+pub struct ChaseSim {
+    pub state: SimState,
+    world: StaticWorld,
+    tuning: Tuning,
+    bounds_half: f32,
+}
+
+impl ChaseSim {
+    /// Runners start on the arena's first two spawns.
+    pub fn new(arena: &Arena, tuning: Tuning, seed: u64) -> Result<Self, ArenaError> {
+        let spawn = |i: usize| Runner::at(Vec3::from(arena.spawns[i]));
+        Ok(Self {
+            state: SimState {
+                tick: 0,
+                rng: Pcg32::new(seed, 0),
+                runners: [spawn(0), spawn(1)],
+            },
+            world: arena.world()?,
+            tuning,
+            bounds_half: arena.bounds_half,
+        })
     }
 }
 
-impl Simulation for ToySim {
+impl Simulation for ChaseSim {
     fn step(&mut self, inputs: &[InputFrame]) {
-        for (r, input) in self.runners.iter_mut().zip(inputs) {
-            let ix = f32::from(input.move_x) / 127.0;
-            let iy = f32::from(input.move_y) / 127.0;
-            let stick = libm::sqrtf(ix * ix + iy * iy).min(1.0);
-
-            if stick > 0.1 {
-                // Turn toward the stick direction along the shortest arc.
-                let target = libm::atan2f(iy, ix);
-                let diff = libm::remainderf(target - r.heading, core::f32::consts::TAU);
-                r.heading += diff.clamp(-TURN_RATE * DT, TURN_RATE * DT);
-            }
-
-            let top = if input.pressed(SPRINT_BIT) {
-                MAX_SPEED
-            } else {
-                MAX_SPEED * 0.6
-            };
-            let wobble = (self.rng.next_f32() - 0.5) * 0.05;
-            r.speed += (top * stick - r.speed) * 0.2 + wobble;
-            r.speed = r.speed.max(0.0);
-
-            r.x += libm::cosf(r.heading) * r.speed * DT;
-            r.y += libm::sinf(r.heading) * r.speed * DT;
-            // Bounce off the arena walls.
-            if r.x.abs() > HALF_ARENA {
-                r.x = r.x.clamp(-HALF_ARENA, HALF_ARENA);
-                r.heading = core::f32::consts::PI - r.heading;
-            }
-            if r.y.abs() > HALF_ARENA {
-                r.y = r.y.clamp(-HALF_ARENA, HALF_ARENA);
-                r.heading = -r.heading;
-            }
+        for (r, input) in self.state.runners.iter_mut().zip(inputs) {
+            runner::step(r, input, &self.world, &self.tuning, self.bounds_half);
         }
-        self.tick += 1;
+        self.state.tick += 1;
     }
 
     fn checksum(&self) -> u64 {
+        let s = &self.state;
         let mut c = Checksum::new();
-        c.write_u32(self.tick);
-        let (state, inc) = self.rng.state();
+        c.write_u32(s.tick);
+        let (state, inc) = s.rng.state();
         c.write_u64(state);
         c.write_u64(inc);
-        for r in &self.runners {
-            c.write_f32(r.x);
-            c.write_f32(r.y);
+        for r in &s.runners {
+            for v in [r.feet, r.velocity, r.ground_normal] {
+                c.write_f32(v.x);
+                c.write_f32(v.y);
+                c.write_f32(v.z);
+            }
             c.write_f32(r.heading);
-            c.write_f32(r.speed);
+            c.write_u8(u8::from(r.grounded) | u8::from(r.jump_held) << 1);
+            c.write_u8(r.coyote);
+            c.write_u8(r.jump_buffer);
         }
         c.finish()
     }
