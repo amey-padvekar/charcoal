@@ -3,7 +3,8 @@
 //! Renders the arena with two runners and their height rings off-screen, reads the cell grid back
 //! and compares it with the committed text snapshot. Different GPUs may round
 //! a few cells across a ramp step, so a small share of differing cells is
-//! allowed. Without any GPU adapter (some CI machines) the test is skipped.
+//! allowed. Without any GPU adapter the test is skipped, unless
+//! `CHARCOAL_REQUIRE_GPU=1` is set (CI sets it, so a skip there fails).
 //! Regenerate after an intended look change:
 //! `CHARCOAL_BLESS=1 cargo test -p chase --test golden_glyph`, then review the
 //! text diff and commit it.
@@ -29,6 +30,10 @@ fn greybox_glyph_grid_matches_snapshot() {
     let mut gpu = match Headless::new(1280, 784, &view::glyph_materials()) {
         Ok(gpu) => gpu,
         Err(e) => {
+            assert!(
+                std::env::var_os("CHARCOAL_REQUIRE_GPU").is_none(),
+                "no GPU adapter, but CHARCOAL_REQUIRE_GPU is set: {e}"
+            );
             eprintln!("skipped: no GPU adapter ({e})");
             return;
         }
