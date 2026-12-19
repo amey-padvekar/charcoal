@@ -15,6 +15,9 @@ use serde::Deserialize;
 pub const DT: f32 = 1.0 / 60.0;
 pub const SPRINT_BIT: u16 = 1;
 pub const JUMP_BIT: u16 = 2;
+/// Orbit the shared camera 90 degrees left or right (ADR-0002).
+pub const VIEW_LEFT_BIT: u16 = 4;
+pub const VIEW_RIGHT_BIT: u16 = 8;
 
 /// Runner collision shape: 0.3 m radius, 1.8 m tall.
 pub const CAPSULE: Capsule = Capsule {
@@ -27,9 +30,28 @@ const CENTER: f32 = CAPSULE.half_height + CAPSULE.radius;
 const SKIN: f32 = 0.01;
 const MAX_SLIDES: usize = 4;
 
-/// Camera yaw the input is relative to; must match the view's camera
-/// (`OrthoCamera::ISO_YAW`, checked in `view` tests).
-pub const CAMERA_YAW: f32 = core::f32::consts::FRAC_PI_4;
+/// Number of camera views: isometric, 90 degrees apart (ADR-0002).
+pub const VIEWS: u8 = 4;
+
+/// Camera yaw of a view, for the renderer: 45 degrees plus 90 per step.
+pub fn view_yaw(view: u8) -> f32 {
+    core::f32::consts::FRAC_PI_4 + f32::from(view % VIEWS) * core::f32::consts::FRAC_PI_2
+}
+
+/// Screen right and screen up (away from the camera) on the ground plane
+/// for a view. Built from exact swaps and sign flips, no trigonometry, so
+/// every platform gets the same bits.
+pub fn view_basis(view: u8) -> (Vec3, Vec3) {
+    let h = core::f32::consts::FRAC_1_SQRT_2;
+    let (mut right, mut away) = (Vec3::new(h, 0.0, -h), Vec3::new(-h, 0.0, -h));
+    // Each step turns both 90 degrees about +Y, as the camera yaw does.
+    let turn = |v: Vec3| Vec3::new(v.z, 0.0, -v.x);
+    for _ in 0..view % VIEWS {
+        right = turn(right);
+        away = turn(away);
+    }
+    (right, away)
+}
 
 /// Movement tuning, loaded from RON. The version guards the format.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -117,20 +139,25 @@ impl Runner {
     }
 }
 
-/// World-space direction for a camera-relative stick: +x is screen right,
-/// +y is screen up (away from the camera). Length is at most 1.
-pub fn wish_direction(input: &InputFrame) -> Vec3 {
-    let (sy, cy) = (libm::sinf(CAMERA_YAW), libm::cosf(CAMERA_YAW));
-    let right = Vec3::new(cy, 0.0, -sy);
-    let away = Vec3::new(-sy, 0.0, -cy);
+/// World-space direction for a camera-relative stick in `view`: +x is
+/// screen right, +y is screen up (away from the camera). Length is at most 1.
+pub fn wish_direction(input: &InputFrame, view: u8) -> Vec3 {
+    let (right, away) = view_basis(view);
     let x = f32::from(input.move_x) / 127.0;
     let y = f32::from(input.move_y) / 127.0;
     (right * x + away * y).clamp_length_max(1.0)
 }
 
 /// Advance one runner by one tick.
-pub fn step(r: &mut Runner, input: &InputFrame, world: &StaticWorld, t: &Tuning, bounds_half: f32) {
-    let wish = wish_direction(input);
+pub fn step(
+    r: &mut Runner,
+    input: &InputFrame,
+    view: u8,
+    world: &StaticWorld,
+    t: &Tuning,
+    bounds_half: f32,
+) {
+    let wish = wish_direction(input, view);
     let jump_down = input.pressed(JUMP_BIT);
     if jump_down && !r.jump_held {
         r.jump_buffer = t.jump_buffer_ticks;
@@ -292,16 +319,14 @@ mod tests {
 
         /// Hold a stick pointing along a world direction (unit, on the ground plane).
         fn run(&mut self, toward: Vec3, buttons: u16, ticks: usize) {
-            let (sy, cy) = (libm::sinf(CAMERA_YAW), libm::cosf(CAMERA_YAW));
-            let right = Vec3::new(cy, 0.0, -sy);
-            let away = Vec3::new(-sy, 0.0, -cy);
+            let (right, away) = view_basis(0);
             let input = InputFrame {
                 buttons,
                 move_x: (toward.dot(right) * 127.0) as i8,
                 move_y: (toward.dot(away) * 127.0) as i8,
             };
             for _ in 0..ticks {
-                step(&mut self.runner, &input, &self.world, &self.tuning, 6.0);
+                step(&mut self.runner, &input, 0, &self.world, &self.tuning, 6.0);
                 let center = self.runner.feet + Vec3::Y * CENTER;
                 assert!(
                     self.world
@@ -333,24 +358,53 @@ mod tests {
     #[test]
     fn stick_is_camera_relative() {
         // Up on the stick runs away from the camera, which sits at +X +Z.
-        let away = wish_direction(&InputFrame {
+        let away = wish_direction(
+            &InputFrame {
+                buttons: 0,
+                move_x: 0,
+                move_y: 127,
+            },
+            0,
+        );
+        assert!(away.x < -0.7 && away.z < -0.7, "{away:?}");
+        let right = wish_direction(
+            &InputFrame {
+                buttons: 0,
+                move_x: 127,
+                move_y: 0,
+            },
+            0,
+        );
+        assert!(right.dot(away).abs() < 1e-6 && (right.length() - 1.0).abs() < 1e-6);
+        let diagonal = wish_direction(
+            &InputFrame {
+                buttons: 0,
+                move_x: 127,
+                move_y: 127,
+            },
+            0,
+        );
+        assert!(diagonal.length() <= 1.0 + 1e-6, "diagonals are not faster");
+    }
+
+    #[test]
+    fn views_turn_the_stick_with_the_camera() {
+        let up = InputFrame {
             buttons: 0,
             move_x: 0,
             move_y: 127,
-        });
-        assert!(away.x < -0.7 && away.z < -0.7, "{away:?}");
-        let right = wish_direction(&InputFrame {
-            buttons: 0,
-            move_x: 127,
-            move_y: 0,
-        });
-        assert!(right.dot(away).abs() < 1e-6 && (right.length() - 1.0).abs() < 1e-6);
-        let diagonal = wish_direction(&InputFrame {
-            buttons: 0,
-            move_x: 127,
-            move_y: 127,
-        });
-        assert!(diagonal.length() <= 1.0 + 1e-6, "diagonals are not faster");
+        };
+        let dirs: Vec<Vec3> = (0..VIEWS).map(|v| wish_direction(&up, v)).collect();
+        for v in 0..4 {
+            // Each view is the previous one turned a quarter about +Y.
+            let a = dirs[v];
+            let b = dirs[(v + 1) % 4];
+            assert!(a.dot(b).abs() < 1e-6 && a.cross(b).y > 0.0, "{a:?} {b:?}");
+            // The basis matches the yaw the renderer uses.
+            let yaw = view_yaw(v as u8);
+            let away = Vec3::new(-libm::sinf(yaw), 0.0, -libm::cosf(yaw));
+            assert!(view_basis(v as u8).1.distance(away) < 1e-6);
+        }
     }
 
     #[test]

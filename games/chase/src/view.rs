@@ -196,6 +196,7 @@ pub fn sun(arena: &Arena) -> Sun {
     let (low, high) = (-FLOOR_DEPTH, top(arena));
     let half = Vec3::new(arena.floor_half, (high - low) / 2.0, arena.floor_half);
     Sun {
+        // Fixed in the world: orbiting the camera does not move the light.
         dir: LIGHT_DIR,
         shadow_center: Vec3::new(0.0, (high + low) / 2.0, 0.0),
         shadow_radius: half.length(),
@@ -203,11 +204,12 @@ pub fn sun(arena: &Arena) -> Sun {
 }
 
 /// Isometric camera that frames the whole floor and everything standing on it.
-pub fn camera(arena: &Arena) -> OrthoCamera {
+/// At `yaw` (a view's, or one between views while orbiting; ADR-0002).
+pub fn camera(arena: &Arena, yaw: f32) -> OrthoCamera {
     let top = top(arena);
     let mut cam = OrthoCamera {
         target: Vec3::ZERO,
-        yaw: OrthoCamera::ISO_YAW,
+        yaw,
         pitch: OrthoCamera::ISO_PITCH,
         half_size: Vec2::ZERO,
     };
@@ -359,6 +361,7 @@ fn ramp_faces(h: Vec3) -> Vec<Vec<Vec3>> {
 mod tests {
     use super::*;
     use crate::arena::GREYBOX;
+    use crate::runner::view_yaw;
 
     /// Faces of a convex shape wind outward: every corner of the shape lies
     /// on or behind each face's plane, and the face is planar.
@@ -406,7 +409,7 @@ mod tests {
     #[test]
     fn camera_frames_the_whole_arena() {
         let arena = Arena::from_ron(GREYBOX).unwrap();
-        let cam = camera(&arena);
+        let cam = camera(&arena, view_yaw(0));
         let f = arena.floor_half;
         for aspect in [0.75, 1.6, 2.4] {
             let m = cam.view_proj(aspect);
@@ -499,7 +502,7 @@ mod tests {
     fn tall_block_hides_a_runner_behind_it() {
         let arena = Arena::from_ron(GREYBOX).unwrap();
         let world = arena.world().unwrap();
-        let cam = camera(&arena);
+        let cam = camera(&arena, view_yaw(0));
         // Obstacle 0 is the 3 m centre block at the origin; the eye is on +X+Z.
         assert!(occluders(&world, &cam, &[Vec3::new(-1.3, 0.0, -1.3)]).contains(&0));
         // Open floor near the camera-side edge: nothing hides the runner.
@@ -521,24 +524,29 @@ mod tests {
 
     #[test]
     fn mesh_and_controller_agree() {
-        use crate::runner::{CAMERA_YAW, CAPSULE, wish_direction};
+        use crate::runner::{CAPSULE, VIEWS, wish_direction};
         assert_eq!(RUNNER_RADIUS, CAPSULE.radius);
         assert!((RUNNER_HEIGHT - 2.0 * (CAPSULE.half_height + CAPSULE.radius)).abs() < 1e-6);
         // Stick right is screen right, stick up is screen up.
         let arena = Arena::from_ron(GREYBOX).unwrap();
-        let cam = camera(&arena);
-        assert_eq!(cam.yaw, CAMERA_YAW);
-        let screen = |x: i8, y: i8| {
-            let input = charcoal_core::InputFrame {
-                buttons: 0,
-                move_x: x,
-                move_y: y,
+        assert_eq!(camera(&arena, view_yaw(0)).yaw, OrthoCamera::ISO_YAW);
+        for v in 0..VIEWS {
+            let cam = camera(&arena, view_yaw(v));
+            let screen = |x: i8, y: i8| {
+                let input = charcoal_core::InputFrame {
+                    buttons: 0,
+                    move_x: x,
+                    move_y: y,
+                };
+                cam.view().transform_vector3(wish_direction(&input, v))
             };
-            cam.view().transform_vector3(wish_direction(&input))
-        };
-        let right = screen(127, 0);
-        assert!(right.x > 0.99 && right.y.abs() < 1e-5, "{right:?}");
-        let up = screen(0, 127);
-        assert!(up.y > 0.0 && up.x.abs() < 1e-5, "{up:?}");
+            let right = screen(127, 0);
+            assert!(
+                right.x > 0.99 && right.y.abs() < 1e-5,
+                "view {v}: {right:?}"
+            );
+            let up = screen(0, 127);
+            assert!(up.y > 0.0 && up.x.abs() < 1e-5, "view {v}: {up:?}");
+        }
     }
 }

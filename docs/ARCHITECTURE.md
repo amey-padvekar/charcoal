@@ -72,7 +72,7 @@ Charcoal exists to ship one game first: a 3D parkour chase-tag game in the style
   - Obstacles between the camera and a player fade or cut away.
   - Height has to be readable: drop shadows, height rings and outlines show where a player is in the air or on top of an obstacle.
   - Controls are relative to the camera (up on the stick means up the screen).
-  - Optional rotation in 90-degree steps per arena, if one view leaves blind spots.
+  - Rotation in 90-degree steps: each arena sets its starting view, and Q/E orbit the camera during play (ADR-0002).
 
 **What it demands from the engine**
 

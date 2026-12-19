@@ -15,7 +15,7 @@ use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
 
 use arena::{Arena, ArenaError};
-use runner::{Runner, Tuning};
+use runner::{Runner, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, VIEWS};
 
 /// Everything a rollback would snapshot.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,6 +24,10 @@ pub struct SimState {
     /// Unused by movement; chase rules (M4) draw from it.
     pub rng: Pcg32,
     pub runners: [Runner; 2],
+    /// Shared camera view, `0..VIEWS` (ADR-0002); controls follow it.
+    pub view: u8,
+    /// Each player's view buttons held last tick (turns fire on the press).
+    pub view_held: [u16; 2],
 }
 
 pub struct ChaseSim {
@@ -42,6 +46,8 @@ impl ChaseSim {
                 tick: 0,
                 rng: Pcg32::new(seed, 0),
                 runners: [spawn(0), spawn(1)],
+                view: arena.view,
+                view_held: [0; 2],
             },
             world: arena.world()?,
             tuning,
@@ -52,8 +58,28 @@ impl ChaseSim {
 
 impl Simulation for ChaseSim {
     fn step(&mut self, inputs: &[InputFrame]) {
-        for (r, input) in self.state.runners.iter_mut().zip(inputs) {
-            runner::step(r, input, &self.world, &self.tuning, self.bounds_half);
+        let s = &mut self.state;
+        // Either player can orbit the camera; controls follow from this tick on.
+        for (held, input) in s.view_held.iter_mut().zip(inputs) {
+            let down = input.buttons & (VIEW_LEFT_BIT | VIEW_RIGHT_BIT);
+            let pressed = down & !*held;
+            if pressed & VIEW_RIGHT_BIT != 0 {
+                s.view = (s.view + 1) % VIEWS;
+            }
+            if pressed & VIEW_LEFT_BIT != 0 {
+                s.view = (s.view + VIEWS - 1) % VIEWS;
+            }
+            *held = down;
+        }
+        for (r, input) in s.runners.iter_mut().zip(inputs) {
+            runner::step(
+                r,
+                input,
+                s.view,
+                &self.world,
+                &self.tuning,
+                self.bounds_half,
+            );
         }
         self.state.tick += 1;
     }
@@ -65,6 +91,8 @@ impl Simulation for ChaseSim {
         let (state, inc) = s.rng.state();
         c.write_u64(state);
         c.write_u64(inc);
+        c.write_u8(s.view);
+        c.write_u32(u32::from(s.view_held[0]) | u32::from(s.view_held[1]) << 16);
         for r in &s.runners {
             for v in [r.feet, r.velocity, r.ground_normal] {
                 c.write_f32(v.x);
@@ -77,5 +105,36 @@ impl Simulation for ChaseSim {
             c.write_u8(r.jump_buffer);
         }
         c.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arena::GREYBOX;
+    use runner::TUNING;
+
+    #[test]
+    fn view_button_turns_the_view_once_per_press() {
+        let arena = Arena::from_ron(GREYBOX).unwrap();
+        let mut sim = ChaseSim::new(&arena, Tuning::from_ron(TUNING).unwrap(), 1).unwrap();
+        assert_eq!(sim.state.view, arena.view);
+        let button = |buttons| InputFrame {
+            buttons,
+            ..InputFrame::default()
+        };
+        let (right, left, idle) = (button(VIEW_RIGHT_BIT), button(VIEW_LEFT_BIT), button(0));
+        sim.step(&[right, idle]);
+        sim.step(&[right, idle]);
+        assert_eq!(sim.state.view, 1, "holding does not keep turning");
+        sim.step(&[idle, right]);
+        assert_eq!(sim.state.view, 2, "either player turns it");
+        for _ in 0..2 {
+            sim.step(&[idle, idle]);
+            sim.step(&[right, idle]);
+        }
+        assert_eq!(sim.state.view, 0, "wraps after four views");
+        sim.step(&[left, idle]);
+        assert_eq!(sim.state.view, 3, "left turns back, wrapping below 0");
     }
 }

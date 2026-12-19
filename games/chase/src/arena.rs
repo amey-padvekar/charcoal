@@ -42,6 +42,9 @@ pub struct Arena {
     /// Floor half side; at least `bounds_half`, so the floor shows past the edge.
     pub floor_half: f32,
     pub spawns: Vec<[f32; 3]>,
+    /// Starting camera view, `0..4`: 45 degrees plus 90 per step (ADR-0002).
+    #[serde(default)]
+    pub view: u8,
     pub obstacles: Vec<Obstacle>,
 }
 
@@ -68,6 +71,12 @@ impl Arena {
             return Err(ArenaError::Invalid(
                 "need 0 < bounds_half <= floor_half".into(),
             ));
+        }
+        if arena.view >= 4 {
+            return Err(ArenaError::Invalid(format!(
+                "view {} is not one of 0..4",
+                arena.view
+            )));
         }
         if arena.spawns.len() < 2 {
             return Err(ArenaError::Invalid("need at least 2 spawns".into()));
@@ -178,6 +187,11 @@ mod tests {
         assert!(matches!(Arena::from_ron("("), Err(ArenaError::Parse(_))));
         let out = GREYBOX.replace("bounds_half: 6.0", "bounds_half: 1.0");
         assert!(matches!(Arena::from_ron(&out), Err(ArenaError::Invalid(_))));
+        let view = GREYBOX.replace("view: 0", "view: 4");
+        assert!(matches!(
+            Arena::from_ron(&view),
+            Err(ArenaError::Invalid(_))
+        ));
     }
 
     #[test]

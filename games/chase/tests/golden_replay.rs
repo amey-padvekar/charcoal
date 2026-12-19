@@ -40,8 +40,8 @@ fn generate_replay() -> Replay {
                     InputFrame::default()
                 } else {
                     InputFrame {
-                        // Bit 0 sprint, bit 1 jump.
-                        buttons: (rng.next_u32() % 4) as u16,
+                        // Bits: sprint, jump, view left, view right.
+                        buttons: (rng.next_u32() % 16) as u16,
                         move_x: (rng.next_u32() % 255) as i8,
                         move_y: (rng.next_u32() % 255) as i8,
                     }

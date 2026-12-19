@@ -8,6 +8,8 @@
     bounds_half: 6.0,
     floor_half: 6.5,
     spawns: [(-4.5, 0.0, -4.5), (4.5, 0.0, 4.5)],
+    // Starting camera view 0..4 (45 degrees plus 90 per step); Q/E orbit it in-game.
+    view: 0,
     obstacles: [
         // Tall centre block, 3 m: the occlusion test case.
         (shape: Box(half: (1.0, 1.5, 1.0)), at: (0.0, 1.5, 0.0)),

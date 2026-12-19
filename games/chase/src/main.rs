@@ -3,7 +3,9 @@
 //! camera-relative: up runs away from the camera.
 //!
 //! Player 1: WASD, Left Shift to sprint, Space to jump. Player 2: arrow
-//! keys, Right Shift to sprint, Enter to jump.
+//! keys, Right Shift to sprint, Enter to jump. Q and E orbit the shared
+//! camera 90 degrees left or right (ADR-0002); they go through player 1's
+//! input, so replays keep them. The orbit animates on the render side only.
 //! G switches between the glyph and lit looks; F1 toggles the collider
 //! overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing
 //! interpolates between the last two ticks. Frame rate is logged once a
@@ -16,9 +18,11 @@ use charcoal_core::{FixedClock, InputFrame, Simulation};
 use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
-use charcoal_renderer::{Instance, Line, Look, MeshId, OrthoCamera, Renderer, Scene, Sun};
+use charcoal_renderer::{Instance, Line, Look, MeshId, Renderer, Scene, Sun};
 use chase::arena::{Arena, GREYBOX};
-use chase::runner::{JUMP_BIT, SPRINT_BIT, TUNING, Tuning};
+use chase::runner::{
+    JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, view_yaw,
+};
 use chase::view;
 use chase::{ChaseSim, SimState};
 
@@ -31,6 +35,8 @@ struct Layout {
     right: Key,
     sprint: Key,
     jump: Key,
+    /// Orbit left and right; only one player needs keys on a shared keyboard.
+    view: Option<(Key, Key)>,
 }
 
 const PLAYER_1: Layout = Layout {
@@ -40,6 +46,7 @@ const PLAYER_1: Layout = Layout {
     right: Key::D,
     sprint: Key::ShiftLeft,
     jump: Key::Space,
+    view: Some((Key::Q, Key::E)),
 };
 
 const PLAYER_2: Layout = Layout {
@@ -49,13 +56,18 @@ const PLAYER_2: Layout = Layout {
     right: Key::Right,
     sprint: Key::ShiftRight,
     jump: Key::Enter,
+    view: None,
 };
 
 fn sample(keys: &Keyboard, l: &Layout) -> InputFrame {
     let axis = |neg: Key, pos: Key| (keys.is_down(pos) as i8 - keys.is_down(neg) as i8) * 127;
     let bit = |key: Key, bit: u16| if keys.is_down(key) { bit } else { 0 };
     InputFrame {
-        buttons: bit(l.sprint, SPRINT_BIT) | bit(l.jump, JUMP_BIT),
+        buttons: bit(l.sprint, SPRINT_BIT)
+            | bit(l.jump, JUMP_BIT)
+            | l.view.map_or(0, |(left, right)| {
+                bit(left, VIEW_LEFT_BIT) | bit(right, VIEW_RIGHT_BIT)
+            }),
         move_x: axis(l.left, l.right),
         move_y: axis(l.down, l.up),
     }
@@ -66,6 +78,8 @@ const CLEAR: [f32; 4] = [0.02, 0.024, 0.04, 1.0];
 const FADE_RATE: f32 = 12.0;
 /// Static instances before the obstacles: the floor slab and the play-area plate.
 const FIRST_OBSTACLE: usize = 2;
+/// How fast the camera orbits to a new view, per second (exponential approach).
+const ORBIT_RATE: f32 = 14.0;
 const RUNNER_COLORS: [[f32; 4]; 2] = [[0.95, 0.55, 0.15, 1.0], [0.2, 0.7, 0.95, 1.0]];
 
 /// Logs frame rate once a second: frames, average and worst frame time.
@@ -105,8 +119,11 @@ struct Game {
     was_down: [bool; 2],
     /// Current opacity of each obstacle, eased toward its target every frame.
     fade: Vec<f32>,
-    camera: OrthoCamera,
     sun: Sun,
+    /// Camera yaw on screen; eases toward the sim's view while orbiting.
+    yaw: f32,
+    /// Ortho half size that frames the arena in every view, so an orbit does not zoom.
+    frame: charcoal_math::Vec2,
     renderer: Option<Renderer<Window>>,
     /// Static arena instances, uploaded once at start.
     statics: Vec<Instance>,
@@ -209,7 +226,19 @@ impl App for Game {
                     .transform_point3(Vec3::NEG_Y * (view::RUNNER_HEIGHT / 2.0))
             })
             .collect();
-        let hiding = view::occluders(&self.world, &self.camera, &feet);
+        // Ease along the shortest arc to the view's yaw.
+        let target = view_yaw(self.sim.state.view);
+        let arc = (target - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        self.yaw = if arc.abs() < 1e-3 {
+            target
+        } else {
+            self.yaw + arc * (1.0 - (-ORBIT_RATE * dt.as_secs_f32()).exp())
+        };
+        let mut camera = view::camera(&self.arena, self.yaw);
+        camera.half_size = self.frame;
+        let sun = self.sun;
+        let hiding = view::occluders(&self.world, &camera, &feet);
         let ease = 1.0 - (-FADE_RATE * dt.as_secs_f32()).exp();
         for (i, a) in self.fade.iter_mut().enumerate() {
             let target = if hiding.binary_search(&i).is_ok() {
@@ -242,8 +271,8 @@ impl App for Game {
 
         let scene = Scene {
             clear: CLEAR,
-            camera: self.camera,
-            sun: self.sun,
+            camera,
+            sun,
             look: self.look,
             lines: if self.show_colliders {
                 &self.collider_lines
@@ -274,8 +303,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         look: Look::default(),
         was_down: [false; 2],
         fade: vec![1.0; arena.obstacles.len()],
-        camera: view::camera(&arena),
         sun: view::sun(&arena),
+        yaw: view_yaw(arena.view),
+        frame: (0..chase::runner::VIEWS)
+            .map(|v| view::camera(&arena, view_yaw(v)).half_size)
+            .fold(charcoal_math::Vec2::ZERO, charcoal_math::Vec2::max),
         arena,
         renderer: None,
         statics: Vec::new(),

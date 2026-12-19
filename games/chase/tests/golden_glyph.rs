@@ -40,7 +40,7 @@ fn greybox_glyph_grid_matches_snapshot() {
     };
     let arena = Arena::from_ron(GREYBOX).unwrap();
     let world = arena.world().unwrap();
-    let camera = view::camera(&arena);
+    let camera = view::camera(&arena, chase::runner::view_yaw(arena.view));
 
     let mut instances: Vec<Instance> = view::arena_parts(&arena)
         .into_iter()
