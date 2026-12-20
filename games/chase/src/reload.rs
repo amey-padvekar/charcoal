@@ -58,7 +58,7 @@ mod tests {
         let rx = watch(path.clone());
         let wait = Duration::from_secs(5);
 
-        let faster = TUNING.replace("run_speed: ", "run_speed: 1");
+        let faster = TUNING.replace("walk_speed: ", "walk_speed: 1");
         std::fs::write(&path, &faster).unwrap();
         let t = rx.recv_timeout(wait).unwrap().unwrap();
         assert_eq!(t, Tuning::from_ron(&faster).unwrap());

@@ -102,6 +102,10 @@ impl Bot {
             return self.input(r);
         }
         let mut buttons = if w.sprint { SPRINT_BIT } else { 0 };
+        // Hold jump while a jump rises, for full height (a tap only hops).
+        if r.jump_rising {
+            buttons |= JUMP_BIT;
+        }
         if let Some(within) = w.jump_within
             && dist <= within
             && !self.jumped

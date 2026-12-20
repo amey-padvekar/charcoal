@@ -98,8 +98,9 @@ fn course_replay() -> Replay {
     let idle = InputFrame::default();
     push(5, [idle, idle]);
     push(4, [stick(a, 0), stick(b, 0)]);
-    push(1, [stick(a, JUMP_BIT), stick(b, JUMP_BIT)]);
-    push(30, [stick(a, 0), stick(b, 0)]);
+    // Hold jump through the rise for a full jump (a tap only hops).
+    push(10, [stick(a, JUMP_BIT), stick(b, JUMP_BIT)]);
+    push(21, [stick(a, 0), stick(b, 0)]);
     push(20, [idle, idle]);
     push(30, [stick(a, 0), stick(b, JUMP_BIT)]);
     push(40, [idle, idle]);
@@ -123,17 +124,18 @@ fn walls_replay() -> Replay {
     let a = script(&[
         (5, idle),
         (8, stick(x, SPRINT_BIT)),
-        (1, stick(x, SPRINT_BIT | JUMP_BIT)),
-        (12, stick(x, SPRINT_BIT)),
+        // A full jump (held through the rise), then let go and kick.
+        (10, stick(x, SPRINT_BIT | JUMP_BIT)),
+        (3, stick(x, SPRINT_BIT)),
         (1, stick(x, SPRINT_BIT | JUMP_BIT)),
         (100, idle),
     ]);
     let b = script(&[
         (5, idle),
         (4, stick(x, 0)),
-        (1, stick(x, JUMP_BIT)),
-        // Grabs within 20 ticks; then hang without input (holding on climbs).
-        (20, stick(x, 0)),
+        (10, stick(x, JUMP_BIT)),
+        // Grabs within 21 ticks; then hang without input (holding on climbs).
+        (11, stick(x, 0)),
         (20, idle),
         (1, stick(nx, JUMP_BIT)),
         (76, idle),

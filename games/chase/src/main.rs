@@ -2,8 +2,10 @@
 //! controller in the greybox arena under the isometric camera. Movement is
 //! camera-relative: up runs away from the camera.
 //!
-//! Player 1: WASD, Left Shift to sprint, Space to jump. Player 2: arrow
-//! keys, Right Shift to sprint, Enter to jump. Q and E orbit the shared
+//! Walking is the default; holding sprint runs (docs/MOVES.md). Player 1:
+//! WASD, Left Shift sprint, Space jump (tap hops, hold jumps fully), C crouch,
+//! F action. Player 2: arrows, Right Shift, Enter, Right Ctrl, Right Alt.
+//! Crouch and action are mapped but do nothing yet (moveset 2). Q and E orbit the shared
 //! camera 90 degrees left or right (ADR-0002); they go through player 1's
 //! input, so replays keep them. The orbit animates on the render side only.
 //! G switches between the glyph and lit looks; F1 toggles the collider
@@ -26,7 +28,8 @@ use chase::arena::{Arena, GREYBOX, TRAINING};
 use chase::mannequin;
 use chase::rules::{Match, Phase, Rules};
 use chase::runner::{
-    JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, view_yaw,
+    ACTION_BIT, CROUCH_BIT, JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT,
+    view_yaw,
 };
 use chase::view;
 use chase::{ChaseSim, SimState};
@@ -42,6 +45,8 @@ struct Layout {
     right: Key,
     sprint: Key,
     jump: Key,
+    crouch: Key,
+    action: Key,
     /// Orbit left and right; only one player needs keys on a shared keyboard.
     view: Option<(Key, Key)>,
 }
@@ -53,6 +58,8 @@ const PLAYER_1: Layout = Layout {
     right: Key::D,
     sprint: Key::ShiftLeft,
     jump: Key::Space,
+    crouch: Key::C,
+    action: Key::F,
     view: Some((Key::Q, Key::E)),
 };
 
@@ -63,11 +70,14 @@ const PLAYER_2: Layout = Layout {
     right: Key::Right,
     sprint: Key::ShiftRight,
     jump: Key::Enter,
+    crouch: Key::ControlRight,
+    action: Key::AltRight,
     view: None,
 };
 
-/// Gamepad controls: left stick or d-pad moves, South (A / Cross) jumps,
-/// either trigger sprints, the shoulder buttons orbit the camera.
+/// Gamepad controls (docs/MOVES.md): left stick or d-pad moves, South
+/// (A / Cross) jumps, East crouches, West is the action, either trigger
+/// sprints, the shoulder buttons orbit the camera.
 fn sample_pad(p: &Gamepad) -> InputFrame {
     let bit = |b: Button, bit: u16| if p.is_down(b) { bit } else { 0 };
     let dpad =
@@ -80,6 +90,8 @@ fn sample_pad(p: &Gamepad) -> InputFrame {
     let axis = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
     InputFrame {
         buttons: bit(Button::South, JUMP_BIT)
+            | bit(Button::East, CROUCH_BIT)
+            | bit(Button::West, ACTION_BIT)
             | bit(Button::LeftTrigger, SPRINT_BIT)
             | bit(Button::RightTrigger, SPRINT_BIT)
             | bit(Button::LeftShoulder, VIEW_LEFT_BIT)
@@ -106,6 +118,8 @@ fn sample(keys: &Keyboard, l: &Layout) -> InputFrame {
     InputFrame {
         buttons: bit(l.sprint, SPRINT_BIT)
             | bit(l.jump, JUMP_BIT)
+            | bit(l.crouch, CROUCH_BIT)
+            | bit(l.action, ACTION_BIT)
             | l.view.map_or(0, |(left, right)| {
                 bit(left, VIEW_LEFT_BIT) | bit(right, VIEW_RIGHT_BIT)
             }),
@@ -479,6 +493,9 @@ mod tests {
             &[Button::DPadUp, Button::LeftShoulder],
         ));
         assert_eq!((f.move_x, f.move_y, f.buttons), (0, 127, VIEW_LEFT_BIT));
+        // East crouches, West is the role's action.
+        let f = sample_pad(&Gamepad::new([0.0; 2], &[Button::East, Button::West]));
+        assert_eq!(f.buttons, CROUCH_BIT | ACTION_BIT);
     }
 
     #[test]

@@ -2,7 +2,8 @@
 // Every peer must load the same values: they feed the deterministic simulation.
 (
     version: 1,
-    run_speed: 5.0,
+    // Walking is the default; holding sprint runs (docs/MOVES.md).
+    walk_speed: 3.5,
     sprint_speed: 7.5,
     // Ground acceleration toward the stick's target speed.
     ground_accel: 45.0,
@@ -12,6 +13,9 @@
     gravity: 25.0,
     // Peak height is jump_speed^2 / (2 * gravity): 1.125 m.
     jump_speed: 7.5,
+    // Releasing jump early caps the rise at this speed: a tap hops about
+    // jump_release_speed^2 / (2 * gravity) higher, about 0.3 m.
+    jump_release_speed: 4.0,
     max_fall_speed: 30.0,
     // A jump still works this many ticks after running off an edge.
     coyote_ticks: 6,

@@ -18,6 +18,10 @@ pub const JUMP_BIT: u16 = 2;
 /// Orbit the shared camera 90 degrees left or right (ADR-0002).
 pub const VIEW_LEFT_BIT: u16 = 4;
 pub const VIEW_RIGHT_BIT: u16 = 8;
+/// Crouch; slide when sprinting, roll when landing (docs/MOVES.md, moveset 2).
+pub const CROUCH_BIT: u16 = 16;
+/// The role's action: juke when evading, lunge when chasing (moveset 2).
+pub const ACTION_BIT: u16 = 32;
 
 /// Runner collision shape: 0.3 m radius, 1.8 m tall.
 pub const CAPSULE: Capsule = Capsule {
@@ -57,12 +61,15 @@ pub fn view_basis(view: u8) -> (Vec3, Vec3) {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Tuning {
     pub version: u32,
-    pub run_speed: f32,
+    /// Default speed; holding sprint gives `sprint_speed`.
+    pub walk_speed: f32,
     pub sprint_speed: f32,
     pub ground_accel: f32,
     pub ground_brake: f32,
     pub air_accel: f32,
     pub gravity: f32,
+    /// Upward speed kept when jump is released early.
+    pub jump_release_speed: f32,
     pub jump_speed: f32,
     pub max_fall_speed: f32,
     pub coyote_ticks: u8,
@@ -119,7 +126,8 @@ impl Tuning {
             return Err(TuningError::Version(t.version));
         }
         let fields = [
-            ("run_speed", t.run_speed),
+            ("walk_speed", t.walk_speed),
+            ("jump_release_speed", t.jump_release_speed),
             ("sprint_speed", t.sprint_speed),
             ("ground_accel", t.ground_accel),
             ("ground_brake", t.ground_brake),
@@ -185,6 +193,9 @@ pub struct Runner {
     /// How far through the run cycle (0..1), advanced by ground distance;
     /// poses the mannequin, whose hands are the tag volumes.
     pub phase: f32,
+    /// Rising from a ground jump with jump still held: releasing it cuts the
+    /// rise (variable jump height: a tap hops, a hold jumps fully).
+    pub jump_rising: bool,
     /// Running along a wall, if so.
     pub wall_run: Option<WallRun>,
     /// Ticks before another wall-run can start.
@@ -337,6 +348,7 @@ pub fn step(
     {
         r.feet = feet;
         r.velocity = Vec3::ZERO;
+        r.jump_rising = false;
         r.hang = Some(h);
         r.jump_buffer = 0;
         return;
@@ -374,7 +386,7 @@ pub fn step(
     }
 
     // Horizontal velocity eases toward the stick's target velocity.
-    let top = if sprint { t.sprint_speed } else { t.run_speed };
+    let top = if sprint { t.sprint_speed } else { t.walk_speed };
     let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z);
     let flat = if let Some(w) = r.wall_run {
         // Along the wall at sprint speed, pressed lightly into it to keep contact.
@@ -418,6 +430,7 @@ pub fn step(
         r.jump_buffer = 0;
         r.coyote = 0;
         r.grounded = false;
+        r.jump_rising = true;
     } else if r.grounded {
         // Run along the ground plane at full horizontal speed, so slopes
         // neither slow the runner nor launch it off their top.
@@ -430,6 +443,13 @@ pub fn step(
             t.gravity
         };
         r.velocity.y = (r.velocity.y - g * DT).max(-t.max_fall_speed);
+        if r.jump_rising && (!jump_down || r.velocity.y <= 0.0) {
+            r.velocity.y = r.velocity.y.min(t.jump_release_speed);
+            r.jump_rising = false;
+        }
+    }
+    if wall_jumped || kicked || r.grounded {
+        r.jump_rising = false;
     }
 
     depenetrate(r, world);
@@ -832,6 +852,11 @@ mod tests {
         world: StaticWorld,
         tuning: Tuning,
         runner: Runner,
+        /// Keep jump held while a ground jump rises, like a player holding
+        /// the button for a full jump. Off to test the short hop.
+        hold_jump: bool,
+        /// Last tick's jump was held by the rig, not asked for.
+        auto_held: bool,
     }
 
     impl Rig {
@@ -841,6 +866,8 @@ mod tests {
                 world: arena.world().unwrap(),
                 tuning: Tuning::from_ron(TUNING).unwrap(),
                 runner: Runner::at(feet),
+                hold_jump: true,
+                auto_held: false,
             }
         }
 
@@ -853,6 +880,26 @@ mod tests {
                 move_y: (toward.dot(away) * 127.0) as i8,
             };
             for _ in 0..ticks {
+                let mut input = input;
+                let asked = buttons & JUMP_BIT != 0;
+                if !asked && self.hold_jump && self.runner.jump_rising {
+                    input.buttons |= JUMP_BIT;
+                } else if asked && self.runner.jump_held && self.auto_held {
+                    // A fresh press after an auto-held jump: the player lets go for one tick first.
+                    let release = InputFrame {
+                        buttons: input.buttons & !JUMP_BIT,
+                        ..input
+                    };
+                    step(
+                        &mut self.runner,
+                        &release,
+                        0,
+                        &self.world,
+                        &self.tuning,
+                        Some(6.0),
+                    );
+                }
+                self.auto_held = input.buttons & JUMP_BIT != 0 && !asked;
                 step(
                     &mut self.runner,
                     &input,
@@ -881,7 +928,7 @@ mod tests {
     #[test]
     fn shipped_tuning_loads() {
         let t = Tuning::from_ron(TUNING).unwrap();
-        assert!(t.sprint_speed > t.run_speed);
+        assert!(t.sprint_speed > t.walk_speed);
         let bad = TUNING.replace("gravity: 25.0", "gravity: -1.0");
         assert!(matches!(
             Tuning::from_ron(&bad),
@@ -1008,6 +1055,41 @@ mod tests {
     }
 
     #[test]
+    fn a_tap_hops_and_a_hold_jumps_fully() {
+        let peak = |hold: bool| {
+            let mut rig = Rig::at(Vec3::new(0.0, 0.0, 4.5));
+            rig.hold_jump = hold;
+            rig.idle(5);
+            rig.run(Vec3::ZERO, JUMP_BIT, 1);
+            let mut peak: f32 = 0.0;
+            for _ in 0..80 {
+                rig.idle(1);
+                peak = peak.max(rig.runner.feet.y);
+            }
+            assert!(rig.runner.grounded);
+            peak
+        };
+        let (hop, full) = (peak(false), peak(true));
+        assert!(hop > 0.2 && hop < 0.6, "hop {hop}");
+        assert!((full - 7.5 * 7.5 / 50.0).abs() < 0.1, "full {full}");
+    }
+
+    #[test]
+    fn walk_by_default_sprint_when_held() {
+        let t = Tuning::from_ron(TUNING).unwrap();
+        // Short runs in open floor, clear of anything to vault.
+        let mut rig = Rig::at(Vec3::new(0.0, 0.0, 4.5));
+        rig.idle(5);
+        rig.run(Vec3::NEG_X, 0, 10);
+        let v = rig.runner.velocity.length();
+        // The stick is quantised to i8 on the diagonal view axes: up to 1 % slow.
+        assert!((v - t.walk_speed).abs() < 0.04, "walk {v}");
+        rig.run(Vec3::NEG_X, SPRINT_BIT, 10);
+        let v = rig.runner.velocity.length();
+        assert!((v - t.sprint_speed).abs() < 0.08, "sprint {v}");
+    }
+
+    #[test]
     fn holding_jump_jumps_once() {
         let mut rig = Rig::at(Vec3::new(0.0, 0.0, 4.5));
         rig.idle(5);
@@ -1021,9 +1103,9 @@ mod tests {
         // (1.5 m, too deep to vault) a jump lands on top.
         let mut rig = Rig::at(Vec3::new(-5.5, 0.0, 1.5));
         rig.idle(5);
-        rig.run(Vec3::X, 0, 4);
-        rig.run(Vec3::X, JUMP_BIT, 1);
-        rig.run(Vec3::X, 0, 16);
+        rig.run(Vec3::X, SPRINT_BIT, 4);
+        rig.run(Vec3::X, SPRINT_BIT | JUMP_BIT, 1);
+        rig.run(Vec3::X, SPRINT_BIT, 16);
         rig.idle(40);
         assert!(rig.runner.grounded);
         assert!(
@@ -1233,10 +1315,12 @@ mod tests {
         // Jump into the centre block's -Z face, then kick off it.
         let mut rig = Rig::at(Vec3::new(0.0, 0.0, -2.2));
         rig.idle(5);
-        rig.run(Vec3::Z, 0, 2);
-        rig.run(Vec3::Z, JUMP_BIT, 1);
+        rig.run(Vec3::Z, SPRINT_BIT, 2);
+        // Hold jump through the fast part of the rise, then let go, ready to kick.
+        rig.hold_jump = false;
+        rig.run(Vec3::Z, SPRINT_BIT | JUMP_BIT, 10);
         while rig.runner.wall_ticks == 0 {
-            rig.run(Vec3::Z, 0, 1);
+            rig.run(Vec3::Z, SPRINT_BIT, 1);
             assert!(!rig.runner.grounded, "never touched the wall in the air");
         }
         rig.run(Vec3::Z, JUMP_BIT, 1);

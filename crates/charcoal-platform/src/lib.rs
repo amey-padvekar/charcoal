@@ -68,6 +68,10 @@ pub enum Key {
     Escape,
     F1,
     G,
+    C,
+    F,
+    ControlRight,
+    AltRight,
 }
 
 impl Key {
@@ -90,6 +94,10 @@ impl Key {
             KeyCode::Escape => Key::Escape,
             KeyCode::F1 => Key::F1,
             KeyCode::KeyG => Key::G,
+            KeyCode::KeyC => Key::C,
+            KeyCode::KeyF => Key::F,
+            KeyCode::ControlRight => Key::ControlRight,
+            KeyCode::AltRight => Key::AltRight,
             _ => return None,
         })
     }

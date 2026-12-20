@@ -32,7 +32,7 @@ Decided with the project owner (2026-12-20): walk is the default and sprint is h
 
 | Move | Status | How it works | Cost / counter |
 | --- | --- | --- | --- |
-| Walk | Moveset 2 (becomes default) | Default speed, about 3.5 m/s. Precise for ledges and positioning | Slow: only for setting up |
+| Walk | Have (default) | Default speed, about 3.5 m/s. Precise for ledges and positioning | Slow: only for setting up |
 | Sprint | Have (held) | Full speed, 7.5 m/s. Needed for wall-runs and long jumps | Wide turns at speed |
 | Sharp turn / brake | Have | Hard braking on reversal makes direction changes quick | Speed is lost on the turn |
 | Crouch | Moveset 2 | Hold crouch: body about 1 m tall, slow, fits under low gaps. Cannot stand under a ceiling | Slow and low: caught in the open |
@@ -44,7 +44,7 @@ Decided with the project owner (2026-12-20): walk is the default and sprint is h
 | --- | --- | --- | --- |
 | Jump | Have | Coyote time and input buffering | Committed once airborne |
 | Run jump | Have, tuned in moveset 2 | A sprint jump carries speed: longer and flatter | More committed than a hop |
-| Variable jump | Moveset 2 | A tap gives a short hop, holding gives a full jump | None: control quality |
+| Variable jump | Have | A tap gives a short hop, holding gives a full jump | None: control quality |
 | Landing roll | Moveset 2 | Crouch just before landing from a big drop keeps speed. Missing it gives a short stumble | Timing skill |
 | Precision landing | Suggested | Landing on a narrow top (a rail or wall edge) without overshooting: air control and a small sticky edge assist | Slower approach |
 
@@ -95,7 +95,7 @@ Each new move gets a training-course station and a check in the course bot test,
 
 ## Build order
 
-1. **Controls rework:** walk as default, sprint held, the crouch and action buttons, variable jump.
+1. **Controls rework (done):** walk as default, sprint held, the crouch and action buttons mapped (no effect yet), variable jump.
 2. **Crouch and slide,** with a smaller body capsule and a headroom check before standing up.
 3. **Juke and lunge** on the action button by role.
 4. **Landing roll and stumble.**
