@@ -154,6 +154,15 @@ pub fn collider_lines(world: &StaticWorld) -> Vec<Line> {
         .collect()
 }
 
+/// Three axis lines through `at`, `radius` each way: marks a point in the overlay.
+pub fn cross(at: Vec3, radius: f32, color: [f32; 4]) -> [Line; 3] {
+    [Vec3::X, Vec3::Y, Vec3::Z].map(|d| Line {
+        a: at - d * radius,
+        b: at + d * radius,
+        color,
+    })
+}
+
 /// Indices of the obstacles that stand between the camera and any of the
 /// runners (given as feet positions). A runner counts as hidden if a ray
 /// toward the eye from its feet, waist or head passes through an obstacle.

@@ -182,6 +182,9 @@ pub struct Runner {
     pub hang: Option<Hang>,
     /// Ticks before the runner can grab a ledge again after dropping.
     pub regrab: u8,
+    /// How far through the run cycle (0..1), advanced by ground distance;
+    /// poses the mannequin, whose hands are the tag volumes.
+    pub phase: f32,
     /// Running along a wall, if so.
     pub wall_run: Option<WallRun>,
     /// Ticks before another wall-run can start.

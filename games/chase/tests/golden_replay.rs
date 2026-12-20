@@ -30,6 +30,9 @@ const COURSE: &str = "spawns: [(2.3, 0.0, -3.5), (0.0, 0.0, -2.5)]";
 /// Runner 0 lined up along the centre block's -Z face, runner 1 beside the pillar.
 const WALLS: &str = "spawns: [(-2.0, 0.0, -1.4), (2.3, 0.0, -3.5)]";
 
+/// Chaser (runner 0) 2.5 m behind the evader in the open.
+const TAG: &str = "spawns: [(-4.5, 0.0, -4.5), (-2.0, 0.0, -4.5)]";
+
 /// The greybox arena with these spawns.
 fn arena(spawns: &str) -> Arena {
     let text = GREYBOX.replace(SPAWNS, spawns);
@@ -142,6 +145,20 @@ fn walls_replay() -> Replay {
     replay
 }
 
+/// The chaser runs at the standing evader and tags it with a hand.
+fn tag_replay() -> Replay {
+    let mut replay = Replay::new(SEED, 2);
+    for tick in 0..90 {
+        let chaser = if tick < 60 {
+            stick(Vec3::X, 0)
+        } else {
+            InputFrame::default()
+        };
+        replay.push_tick(&[chaser, InputFrame::default()]);
+    }
+    replay
+}
+
 fn format_checksums(sums: &[u64]) -> String {
     sums.iter().map(|s| format!("{s:016x}\n")).collect()
 }
@@ -194,6 +211,21 @@ fn golden_course_matches_on_this_platform() {
 #[test]
 fn golden_walls_match_on_this_platform() {
     check_golden("walls", WALLS, walls_replay);
+}
+
+#[test]
+fn golden_tag_matches_on_this_platform() {
+    check_golden("tag", TAG, tag_replay);
+}
+
+#[test]
+fn tag_replay_tags() {
+    let replay = tag_replay();
+    let mut sim = sim(TAG, replay.seed);
+    for inputs in replay.ticks() {
+        sim.step(inputs);
+    }
+    assert!(sim.state.tagged, "the chaser's hand reached the evader");
 }
 
 #[test]

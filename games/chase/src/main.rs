@@ -30,6 +30,8 @@ use chase::runner::{
 use chase::view;
 use chase::{ChaseSim, SimState};
 
+/// Hand tag volumes in the collider overlay.
+const TAG_COLOR: [f32; 4] = [1.0, 0.25, 0.3, 1.0];
 const SEED: u64 = 1;
 
 struct Layout {
@@ -137,9 +139,6 @@ struct Game {
     statics: Vec<Instance>,
     /// Mannequin bones and height ring, uploaded at start.
     meshes: Option<(Vec<MeshId>, MeshId)>,
-    /// Each runner's run-cycle phase (0..1) and where it was last drawn.
-    phase: [f32; 2],
-    drawn: [Vec3; 2],
     clock: FixedClock,
     last_frame: Instant,
     fps: FpsCounter,
@@ -222,6 +221,9 @@ impl App for Game {
         for _ in 0..ticks {
             self.prev = self.sim.state.clone();
             self.sim.step(&inputs);
+            if self.sim.state.tagged && !self.prev.tagged {
+                tracing::info!(tick = self.sim.state.tick, "tag");
+            }
         }
 
         let (Some(renderer), Some((bone_meshes, ring_mesh))) = (&mut self.renderer, &self.meshes)
@@ -233,22 +235,16 @@ impl App for Game {
         let tuning = self.sim.tuning();
         let mut runners: Vec<Instance> = Vec::new();
         let mut feet: Vec<Vec3> = Vec::new();
-        for (i, ((a, b), color)) in self
+        for ((a, b), color) in self
             .prev
             .runners
             .iter()
             .zip(&self.sim.state.runners)
             .zip(RUNNER_COLORS)
-            .enumerate()
         {
             let at = a.feet.lerp(b.feet, alpha);
-            // The run cycle advances with ground distance covered, so feet do not skate.
-            let step = Vec3::new(at.x - self.drawn[i].x, 0.0, at.z - self.drawn[i].z).length();
-            let speed = Vec3::new(b.velocity.x, 0.0, b.velocity.z).length();
-            self.phase[i] = (self.phase[i] + step / mannequin::stride(speed, tuning)).fract();
-            self.drawn[i] = at;
             // Pose and heading come from the newer tick: they are not interpolated.
-            let pose = mannequin::pose(b, self.phase[i], tuning);
+            let pose = mannequin::pose(b, b.phase, tuning);
             runners.extend(
                 mannequin::transforms(b, at, &pose)
                     .into_iter()
@@ -307,16 +303,21 @@ impl App for Game {
         instances.extend(runners);
         instances.extend(rings);
 
+        // Overlay: colliders, plus the chaser's hand tag volumes as crosses.
+        let mut lines = Vec::new();
+        if self.show_colliders {
+            lines.extend_from_slice(&self.collider_lines);
+            let chaser = usize::from(self.sim.state.chaser);
+            for h in self.sim.state.hands[chaser] {
+                lines.extend(view::cross(h, chase::tag::HAND_RADIUS, TAG_COLOR));
+            }
+        }
         let scene = Scene {
             clear: CLEAR,
             camera,
             sun,
             look: self.look,
-            lines: if self.show_colliders {
-                &self.collider_lines
-            } else {
-                &[]
-            },
+            lines: &lines,
             instances: &instances,
         };
         match renderer.render(&scene) {
@@ -365,8 +366,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         renderer: None,
         statics: Vec::new(),
         meshes: None,
-        phase: [0.0; 2],
-        drawn: [sim.state.runners[0].feet, sim.state.runners[1].feet],
         clock: FixedClock::default_60hz(),
         last_frame: Instant::now(),
         fps: FpsCounter::default(),

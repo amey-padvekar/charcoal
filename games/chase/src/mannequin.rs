@@ -154,7 +154,8 @@ pub fn pose(r: &Runner, phase: f32, t: &Tuning) -> Pose {
 
 /// Running at `k` of sprint speed (0 stands still).
 fn run_cycle(phase: f32, k: f32) -> Pose {
-    let (s, c) = (phase * TAU).sin_cos();
+    // libm, not std: the sim poses hands for tags, so this must match on every platform.
+    let (s, c) = (libm::sinf(phase * TAU), libm::cosf(phase * TAU));
     let swing = 0.75 * k;
     let knee = 0.2 * k + (0.3 + 1.1 * k) * k;
     Pose {

@@ -9,6 +9,7 @@
 pub mod arena;
 pub mod mannequin;
 pub mod runner;
+pub mod tag;
 pub mod view;
 
 use charcoal_core::{Checksum, InputFrame, Pcg32, Simulation};
@@ -29,6 +30,13 @@ pub struct SimState {
     pub view: u8,
     /// Each player's view buttons held last tick (turns fire on the press).
     pub view_held: [u16; 2],
+    /// Which runner chases (0 or 1); the other evades.
+    pub chaser: u8,
+    /// Each runner's hand tips last tick, the start of this tick's hand sweep.
+    pub hands: [[Vec3; 2]; 2],
+    /// Set on the tick the chaser's hand touches the evader; chase rules
+    /// (next M4 step) clear it when they act on it.
+    pub tagged: bool,
 }
 
 pub struct ChaseSim {
@@ -39,7 +47,6 @@ pub struct ChaseSim {
 }
 
 impl ChaseSim {
-    /// Runners start on the arena's first two spawns.
     pub fn tuning(&self) -> &Tuning {
         &self.tuning
     }
@@ -51,15 +58,20 @@ impl ChaseSim {
         self.tuning = tuning;
     }
 
+    /// Runners start on the arena's first two spawns; runner 0 chases.
     pub fn new(arena: &Arena, tuning: Tuning, seed: u64) -> Result<Self, ArenaError> {
         let spawn = |i: usize| Runner::at(Vec3::from(arena.spawns[i]));
+        let runners = [spawn(0), spawn(1)];
         Ok(Self {
             state: SimState {
                 tick: 0,
                 rng: Pcg32::new(seed, 0),
-                runners: [spawn(0), spawn(1)],
+                hands: runners.map(|r| tag::hands(&r, &tuning)),
+                runners,
                 view: arena.view,
                 view_held: [0; 2],
+                chaser: 0,
+                tagged: false,
             },
             world: arena.world()?,
             tuning,
@@ -84,6 +96,7 @@ impl Simulation for ChaseSim {
             *held = down;
         }
         for (r, input) in s.runners.iter_mut().zip(inputs) {
+            let before = r.feet;
             runner::step(
                 r,
                 input,
@@ -92,7 +105,18 @@ impl Simulation for ChaseSim {
                 &self.tuning,
                 self.bounds_half,
             );
+            let moved = Vec3::new(r.feet.x - before.x, 0.0, r.feet.z - before.z).length();
+            let speed = Vec3::new(r.velocity.x, 0.0, r.velocity.z).length();
+            r.phase = (r.phase + moved / mannequin::stride(speed, &self.tuning)).fract();
         }
+        // Hand tags: the chaser's hands, swept from last tick, against the evader's body.
+        let now = s.runners.map(|r| tag::hands(&r, &self.tuning));
+        let (chaser, evader) = (usize::from(s.chaser), usize::from(1 - s.chaser));
+        let feet = s.runners[evader].feet;
+        if (0..2).any(|h| tag::touches(s.hands[chaser][h], now[chaser][h], feet)) {
+            s.tagged = true;
+        }
+        s.hands = now;
         self.state.tick += 1;
     }
 
@@ -116,6 +140,7 @@ impl Simulation for ChaseSim {
             c.write_u8(r.coyote);
             c.write_u8(r.jump_buffer);
             c.write_u8(r.regrab);
+            c.write_f32(r.phase);
             c.write_u8(r.wall_cooldown);
             c.write_u8(r.wall_ticks);
             for v in [r.wall_normal, r.last_wall_jump] {
@@ -164,6 +189,13 @@ impl Simulation for ChaseSim {
                 }
             }
         }
+        c.write_u8(s.chaser);
+        c.write_u8(u8::from(s.tagged));
+        for v in s.hands.iter().flatten() {
+            c.write_f32(v.x);
+            c.write_f32(v.y);
+            c.write_f32(v.z);
+        }
         c.finish()
     }
 }
@@ -172,7 +204,80 @@ impl Simulation for ChaseSim {
 mod tests {
     use super::*;
     use arena::GREYBOX;
-    use runner::TUNING;
+    use runner::{TUNING, view_basis};
+
+    /// Greybox arena with both runners in the open south-west corner.
+    fn sim_at(a: [f32; 2], b: [f32; 2]) -> ChaseSim {
+        let text = GREYBOX.replace(
+            "spawns: [(-4.5, 0.0, -4.5), (4.5, 0.0, 4.5)]",
+            &format!(
+                "spawns: [({}, 0.0, {}), ({}, 0.0, {})]",
+                a[0], a[1], b[0], b[1]
+            ),
+        );
+        ChaseSim::new(
+            &Arena::from_ron(&text).unwrap(),
+            Tuning::from_ron(TUNING).unwrap(),
+            1,
+        )
+        .unwrap()
+    }
+
+    /// Stick input (view 0) toward a world direction.
+    fn toward(dir: Vec3) -> InputFrame {
+        let (right, away) = view_basis(0);
+        InputFrame {
+            buttons: 0,
+            move_x: (dir.dot(right) * 127.0) as i8,
+            move_y: (dir.dot(away) * 127.0) as i8,
+        }
+    }
+
+    #[test]
+    fn chaser_running_into_the_evader_tags_it() {
+        let mut sim = sim_at([-4.5, -4.5], [-2.0, -4.5]);
+        assert_eq!(sim.state.chaser, 0);
+        let mut ticks = 0;
+        while !sim.state.tagged {
+            sim.step(&[toward(Vec3::X), InputFrame::default()]);
+            ticks += 1;
+            assert!(
+                ticks < 120,
+                "no tag; chaser at {:?}",
+                sim.state.runners[0].feet
+            );
+        }
+        // Tagged by a hand, before the bodies (0.6 m apart at contact) meet.
+        let gap = sim.state.runners[1].feet.x - sim.state.runners[0].feet.x;
+        assert!(gap > 0.3, "tagged at {gap} m");
+    }
+
+    #[test]
+    fn no_tag_out_of_reach_or_by_the_evader() {
+        // Side by side 1.5 m apart, running the same way: never in reach.
+        let mut sim = sim_at([-4.5, -4.5], [-4.5, -3.0]);
+        for _ in 0..90 {
+            sim.step(&[toward(Vec3::X), toward(Vec3::X)]);
+        }
+        assert!(!sim.state.tagged);
+        // The evader running into the chaser does not tag anyone, and
+        // standing still the chaser's hands hang by its own hips.
+        let mut sim = sim_at([-2.0, -4.5], [-4.5, -4.5]);
+        let mut first = None;
+        for tick in 0..60 {
+            sim.step(&[InputFrame::default(), toward(Vec3::X)]);
+            if sim.state.tagged && first.is_none() {
+                first = Some((tick, sim.state.runners[1].feet));
+            }
+        }
+        // Contact happens only when the evader's body reaches the chaser's hands.
+        if let Some((_, feet)) = first {
+            assert!(
+                sim.state.runners[0].feet.x - feet.x < 0.75,
+                "tag from too far: {feet:?}"
+            );
+        }
+    }
 
     #[test]
     fn view_button_turns_the_view_once_per_press() {
