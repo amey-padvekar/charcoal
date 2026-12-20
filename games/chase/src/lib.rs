@@ -39,6 +39,13 @@ pub struct ChaseSim {
 
 impl ChaseSim {
     /// Runners start on the arena's first two spawns.
+    /// Swaps the tuning, for hot reload. Tuning is not `SimState`, so a
+    /// change takes effect on the next tick and replays made before it no
+    /// longer match.
+    pub fn set_tuning(&mut self, tuning: Tuning) {
+        self.tuning = tuning;
+    }
+
     pub fn new(arena: &Arena, tuning: Tuning, seed: u64) -> Result<Self, ArenaError> {
         let spawn = |i: usize| Runner::at(Vec3::from(arena.spawns[i]));
         Ok(Self {

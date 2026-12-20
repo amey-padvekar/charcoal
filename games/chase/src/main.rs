@@ -11,7 +11,10 @@
 //! interpolates between the last two ticks. Frame rate is logged once a
 //! second; `CHARCOAL_VSYNC=0` turns vsync off to show the real frame cost.
 
+mod reload;
+
 use std::error::Error;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use charcoal_core::{FixedClock, InputFrame, Simulation};
@@ -112,6 +115,8 @@ impl FpsCounter {
 }
 
 struct Game {
+    /// New tuning from `assets/tuning.ron`, if it is being watched.
+    tuning: Option<Receiver<Result<Tuning, String>>>,
     arena: Arena,
     world: StaticWorld,
     collider_lines: Vec<Line>,
@@ -192,6 +197,18 @@ impl App for Game {
         self.fps.frame(dt, self.look);
         let ticks = self.clock.advance(dt);
         self.last_frame = now;
+
+        if let Some(rx) = &self.tuning {
+            while let Ok(result) = rx.try_recv() {
+                match result {
+                    Ok(t) => {
+                        self.sim.set_tuning(t);
+                        tracing::info!("tuning reloaded");
+                    }
+                    Err(e) => tracing::warn!("tuning not reloaded, keeping the old one: {e}"),
+                }
+            }
+        }
 
         // Input is sampled per tick, not per frame (ADR-0001 D6).
         let inputs = [sample(keys, &PLAYER_1), sample(keys, &PLAYER_2)];
@@ -309,7 +326,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     let arena = Arena::from_ron(text)?;
     let world = arena.world()?;
     let sim = ChaseSim::new(&arena, Tuning::from_ron(TUNING)?, SEED)?;
+    // shortcut: watches the source tree's file, so hot reload works only from
+    // a checkout (cargo run); a packaged build keeps the embedded tuning.
+    let tuning_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/tuning.ron");
     let game = Game {
+        tuning: tuning_path.exists().then(|| reload::watch(tuning_path)),
         collider_lines: view::collider_lines(&world),
         world,
         show_colliders: false,
