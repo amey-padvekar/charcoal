@@ -301,7 +301,7 @@ mod tests {
     /// Greybox arena with both runners in the open south-west corner.
     fn sim_at(a: [f32; 2], b: [f32; 2]) -> ChaseSim {
         let text = GREYBOX.replace(
-            "spawns: [(-4.5, 0.0, -4.5), (4.5, 0.0, 4.5)]",
+            "spawns: [(-7.5, 0.0, -7.5), (7.5, 0.0, 7.5)]",
             &format!(
                 "spawns: [({}, 0.0, {}), ({}, 0.0, {})]",
                 a[0], a[1], b[0], b[1]

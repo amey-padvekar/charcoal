@@ -138,6 +138,8 @@ const FIRST_OBSTACLE: usize = 2;
 const SKIPPED_FRAME_WAIT: Duration = Duration::from_millis(16);
 /// How fast the camera orbits to a new view, per second (exponential approach).
 const ORBIT_RATE: f32 = 14.0;
+/// How quickly the follow camera eases toward the runners' region, per second.
+const FOLLOW_RATE: f32 = 4.0;
 const RUNNER_COLORS: [[f32; 4]; 2] = [[0.95, 0.55, 0.15, 1.0], [0.2, 0.7, 0.95, 1.0]];
 
 /// Logs frame rate once a second: frames, average and worst frame time.
@@ -182,8 +184,10 @@ struct Game {
     sun: Sun,
     /// Camera yaw on screen; eases toward the sim's view while orbiting.
     yaw: f32,
-    /// Ortho half size that frames the arena in every view, so an orbit does not zoom.
-    frame: charcoal_math::Vec2,
+    /// The floor region the shared camera frames (centre, half size), eased
+    /// toward both runners (`view::follow_region`).
+    focus: Vec3,
+    zoom: f32,
     renderer: Option<Renderer<Window>>,
     /// Static arena instances, uploaded once at start.
     statics: Vec<Instance>,
@@ -326,8 +330,11 @@ impl App for Game {
         } else {
             self.yaw + arc * (1.0 - (-ORBIT_RATE * dt.as_secs_f32()).exp())
         };
-        let mut camera = view::camera(&self.arena, self.yaw);
-        camera.half_size = self.frame;
+        let (center, half) = view::follow_region(&self.arena, &feet);
+        let follow = 1.0 - (-FOLLOW_RATE * dt.as_secs_f32()).exp();
+        self.focus += (center - self.focus) * follow;
+        self.zoom += (half - self.zoom) * follow;
+        let camera = view::region_camera(&self.arena, self.focus, self.zoom, self.yaw);
         let sun = self.sun;
         let hiding = view::occluders(&self.world, &camera, &feet);
         let ease = 1.0 - (-FADE_RATE * dt.as_secs_f32()).exp();
@@ -443,6 +450,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     // shortcut: watches the source tree's file, so hot reload works only from
     // a checkout (cargo run); a packaged build keeps the embedded tuning.
     let tuning_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/tuning.ron");
+    let spawns: Vec<Vec3> = arena.spawns.iter().map(|&p| Vec3::from(p)).collect();
+    let (focus, zoom) = view::follow_region(&arena, &spawns);
     let game = Game {
         tuning: tuning_path.exists().then(|| reload::watch(tuning_path)),
         collider_lines: view::collider_lines(&world),
@@ -453,9 +462,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         fade: vec![1.0; arena.obstacles.len()],
         sun: view::sun(&arena),
         yaw: view_yaw(arena.view),
-        frame: (0..chase::runner::VIEWS)
-            .map(|v| view::camera(&arena, view_yaw(v)).half_size)
-            .fold(charcoal_math::Vec2::ZERO, charcoal_math::Vec2::max),
+        focus,
+        zoom,
         arena,
         renderer: None,
         statics: Vec::new(),

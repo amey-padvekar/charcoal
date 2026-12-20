@@ -58,7 +58,7 @@ Charcoal exists to ship one game first: a 3D parkour chase-tag game in the style
 - A tag counts only when made with a hand. Leaving the arena loses the chase.
 - A match is a fixed number of chases (default 16). Teams have up to 5 players. Only 2 players are on the arena at a time.
 - A tie goes to sudden death: each team evades once, and the longer evasion wins.
-- The arena is a small square (about 12 x 12 m, with an 8 x 8 m variant) full of obstacles to vault, climb and swing around.
+- The arena is a square full of obstacles to vault, climb and swing around: 24 x 24 m since 2026-12-20, at the project owner's request (originally about 12 x 12 m, with an 8 x 8 m variant). A shared camera frames both runners, zooming between a 13 m region and the whole floor, so runners stay readable.
 
 **Modes**
 

@@ -5,9 +5,9 @@
 (
     version: 1,
     name: "Greybox",
-    bounds_half: 6.0,
-    floor_half: 6.5,
-    spawns: [(-4.5, 0.0, -4.5), (4.5, 0.0, 4.5)],
+    bounds_half: 12.0,
+    floor_half: 12.5,
+    spawns: [(-7.5, 0.0, -7.5), (7.5, 0.0, 7.5)],
     // Starting camera view 0..4 (45 degrees plus 90 per step); Q/E orbit it in-game.
     view: 0,
     obstacles: [
@@ -27,5 +27,30 @@
         // Climb pillars, 2.5 m.
         (shape: Box(half: (0.5, 1.25, 0.5)), at: (-4.0, 1.25, 3.5)),
         (shape: Box(half: (0.5, 1.25, 0.5)), at: (4.0, 1.25, -3.5)),
+        // Outer ring (24 x 24 m), point-symmetric through the centre like the
+        // middle: each piece and its mirror at (-x, -z).
+        // Long walls to wall-run.
+        (shape: Box(half: (0.25, 1.5, 3.0)), at: (10.0, 1.5, -3.0)),
+        (shape: Box(half: (0.25, 1.5, 3.0)), at: (-10.0, 1.5, 3.0)),
+        // Low bars, 1.1 to 1.4 m up: slide under.
+        (shape: Box(half: (1.5, 0.15, 0.3)), at: (-3.0, 1.25, 9.0)),
+        (shape: Box(half: (1.5, 0.15, 0.3)), at: (3.0, 1.25, -9.0)),
+        // Platforms with a ramp up.
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (-8.5, 0.75, 8.0)),
+        (shape: Ramp(half: (1.0, 0.75, 1.0)), at: (-8.5, 0.75, 6.0)),
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (8.5, 0.75, -8.0)),
+        (shape: Ramp(half: (1.0, 0.75, 1.0)), at: (8.5, 0.75, -6.0), yaw_deg: 180.0),
+        // Thin walls to vault.
+        (shape: Box(half: (0.2, 0.6, 1.5)), at: (0.0, 0.6, 9.5)),
+        (shape: Box(half: (0.2, 0.6, 1.5)), at: (0.0, 0.6, -9.5)),
+        // Long low boxes to vault along.
+        (shape: Box(half: (1.5, 0.5, 0.4)), at: (4.5, 0.5, 10.0)),
+        (shape: Box(half: (1.5, 0.5, 0.4)), at: (-4.5, 0.5, -10.0)),
+        // Blocks to climb.
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (9.5, 0.75, 3.0)),
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (-9.5, 0.75, -3.0)),
+        // Tall pillars to loop around.
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (7.0, 1.25, 0.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (-7.0, 1.25, 0.0)),
     ],
 )

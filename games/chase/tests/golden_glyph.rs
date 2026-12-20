@@ -42,7 +42,6 @@ fn greybox_glyph_grid_matches_snapshot() {
     };
     let arena = Arena::from_ron(GREYBOX).unwrap();
     let world = arena.world().unwrap();
-    let camera = view::camera(&arena, chase::runner::view_yaw(arena.view));
 
     let mut instances: Vec<Instance> = view::arena_parts(&arena)
         .into_iter()
@@ -55,6 +54,9 @@ fn greybox_glyph_grid_matches_snapshot() {
         .collect();
     // One runner in the open, one hidden behind the tall centre block.
     let feet = [Vec3::new(-4.5, 0.0, 4.0), Vec3::new(-1.3, 0.0, -1.3)];
+    // The game's follow camera, framing both runners.
+    let (center, half) = view::follow_region(&arena, &feet);
+    let camera = view::region_camera(&arena, center, half, chase::runner::view_yaw(arena.view));
     for i in view::occluders(&world, &camera, &feet) {
         instances[i + 2].color[3] = view::FADED_ALPHA;
     }

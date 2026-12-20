@@ -24,7 +24,7 @@ use chase::runner::{JUMP_BIT, Move, SPRINT_BIT, TUNING, Tuning, view_basis};
 const SEED: u64 = 0x00C4_A2C0;
 const TICKS: u32 = 1200; // 20 s, one full chase.
 
-const SPAWNS: &str = "spawns: [(-4.5, 0.0, -4.5), (4.5, 0.0, 4.5)]";
+const SPAWNS: &str = "spawns: [(-7.5, 0.0, -7.5), (7.5, 0.0, 7.5)]";
 /// Runner 0 beside the 2.5 m pillar, runner 1 beside the 3 m centre block.
 const COURSE: &str = "spawns: [(2.3, 0.0, -3.5), (0.0, 0.0, -2.5)]";
 /// Runner 0 lined up along the centre block's -Z face, runner 1 beside the pillar.
@@ -265,7 +265,7 @@ fn runners_actually_move() {
             airborne[i] |= r.feet.y > 0.3 && !r.grounded;
             moves += usize::from(r.path.is_some_and(|v| v.tick == 1));
             assert!(r.feet.y > -0.05, "runner {i} fell through the floor");
-            assert!(r.feet.x.abs() <= 6.0 && r.feet.z.abs() <= 6.0);
+            assert!(r.feet.x.abs() <= 12.0 && r.feet.z.abs() <= 12.0);
         }
     }
     for (a, b) in sim.state.runners.iter().zip(&start) {

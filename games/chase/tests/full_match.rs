@@ -57,7 +57,7 @@ fn sim() -> ChaseSim {
     // Both spawns on the open south lane: the chaser 2.5 m behind the
     // evader, who is 1.5 m from the south edge.
     let text = GREYBOX.replace(
-        "spawns: [(-4.5, 0.0, -4.5), (4.5, 0.0, 4.5)]",
+        "spawns: [(-7.5, 0.0, -7.5), (7.5, 0.0, 7.5)]",
         "spawns: [(-4.5, 0.0, -4.5), (-2.0, 0.0, -4.5)]",
     );
     let arena = Arena::from_ron(&text).unwrap();

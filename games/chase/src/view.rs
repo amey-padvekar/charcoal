@@ -215,7 +215,12 @@ pub fn sun(arena: &Arena) -> Sun {
 /// Isometric camera that frames the whole floor and everything standing on it.
 /// At `yaw` (a view's, or one between views while orbiting; ADR-0002).
 pub fn camera(arena: &Arena, yaw: f32) -> OrthoCamera {
-    let top = top(arena);
+    fit(Vec3::ZERO, arena.floor_half, top(arena), yaw)
+}
+
+/// Frames the square floor region `half` around `center` (with everything up
+/// to `top` on it) at `yaw`.
+fn fit(center: Vec3, half: f32, top: f32, yaw: f32) -> OrthoCamera {
     let mut cam = OrthoCamera {
         target: Vec3::ZERO,
         yaw,
@@ -223,7 +228,7 @@ pub fn camera(arena: &Arena, yaw: f32) -> OrthoCamera {
         half_size: Vec2::ZERO,
     };
     let view = cam.view();
-    let f = arena.floor_half;
+    let f = half;
     let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
     for x in [-f, f] {
         for y in [-FLOOR_DEPTH, top] {
@@ -235,10 +240,47 @@ pub fn camera(arena: &Arena, yaw: f32) -> OrthoCamera {
         }
     }
     // Orthographic: moving the target within the view plane pans the view.
-    cam.target = view
-        .inverse()
-        .transform_vector3(((lo + hi) / 2.0).extend(0.0));
+    cam.target = center
+        + view
+            .inverse()
+            .transform_vector3(((lo + hi) / 2.0).extend(0.0));
     cam.half_size = (hi - lo) / 2.0 + Vec2::splat(MARGIN);
+    cam
+}
+
+/// Closest zoom of the follow camera: a floor region this many metres
+/// across, the size of the original 12 m arena.
+pub const FOLLOW_MIN_HALF: f32 = 6.5;
+/// Floor kept around the runners, in metres.
+pub const FOLLOW_PAD: f32 = 4.0;
+
+/// The floor region (centre, half size) the shared couch camera frames for
+/// runners at `feet`: around their midpoint, wide enough for both plus
+/// `FOLLOW_PAD`, between `FOLLOW_MIN_HALF` and the whole floor, and kept
+/// over the floor.
+pub fn follow_region(arena: &Arena, feet: &[Vec3]) -> (Vec3, f32) {
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for f in feet {
+        lo = lo.min(*f);
+        hi = hi.max(*f);
+    }
+    let floor = arena.floor_half;
+    let span = (hi - lo).max(Vec3::ZERO);
+    let half = (span.x.max(span.z) / 2.0 + FOLLOW_PAD).clamp(FOLLOW_MIN_HALF.min(floor), floor);
+    let room = floor - half;
+    let mid = (lo + hi) / 2.0;
+    let center = Vec3::new(mid.x.clamp(-room, room), 0.0, mid.z.clamp(-room, room));
+    (center, half)
+}
+
+/// The camera for a floor region, at the same zoom in every view so an
+/// orbit pans without zooming.
+pub fn region_camera(arena: &Arena, center: Vec3, half: f32, yaw: f32) -> OrthoCamera {
+    let top = top(arena);
+    let mut cam = fit(center, half, top, yaw);
+    cam.half_size = (0..crate::runner::VIEWS)
+        .map(|v| fit(Vec3::ZERO, half, top, crate::runner::view_yaw(v)).half_size)
+        .fold(Vec2::ZERO, Vec2::max);
     cam
 }
 
@@ -410,6 +452,36 @@ mod tests {
                 assert!(
                     points.contains(&corner),
                     "{corner} is not a collider corner"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn follow_camera_keeps_both_runners_in_view() {
+        let arena = Arena::from_ron(GREYBOX).unwrap();
+        let f = arena.floor_half;
+        // Close together: the closest zoom, centred on them.
+        let near = [Vec3::new(1.0, 0.0, 1.0), Vec3::new(2.0, 0.0, 1.5)];
+        let (c, h) = follow_region(&arena, &near);
+        assert_eq!(h, FOLLOW_MIN_HALF);
+        assert!((c - Vec3::new(1.5, 0.0, 1.25)).length() < 1e-5);
+        // Opposite corners: the whole floor. In a corner: kept over the floor.
+        let far = [Vec3::new(-11.0, 0.0, -11.0), Vec3::new(11.0, 0.0, 11.0)];
+        assert_eq!(follow_region(&arena, &far), (Vec3::ZERO, f));
+        let corner = [Vec3::new(11.0, 0.0, 11.0), Vec3::new(10.0, 1.5, 10.0)];
+        let (c, h) = follow_region(&arena, &corner);
+        assert!((c.x + h - f).abs() < 1e-5 && (c.z + h - f).abs() < 1e-5);
+        // Both runners, feet and heads, on screen in every view.
+        let apart = [Vec3::new(-6.0, 0.0, 2.0), Vec3::new(5.0, 1.5, -7.0)];
+        let (c, h) = follow_region(&arena, &apart);
+        for v in 0..crate::runner::VIEWS {
+            let m = region_camera(&arena, c, h, view_yaw(v)).view_proj(1.6);
+            for p in apart.iter().flat_map(|&p| [p, p + Vec3::Y * 1.8]) {
+                let q = m.project_point3(p);
+                assert!(
+                    q.x.abs() < 0.95 && q.y.abs() < 0.95,
+                    "{p:?} off screen: {q:?}"
                 );
             }
         }

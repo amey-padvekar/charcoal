@@ -159,7 +159,10 @@ mod tests {
     #[test]
     fn greybox_loads_and_builds_colliders() {
         let arena = greybox();
-        assert_eq!(arena.bounds_half, 6.0, "M2 calls for a 12 x 12 m arena");
+        assert_eq!(
+            arena.bounds_half, 12.0,
+            "24 x 24 m since 2026-12-20 (was 12 x 12 m)"
+        );
         assert_eq!(arena.colliders().len(), arena.obstacles.len() + 1);
         arena.world().unwrap();
     }
@@ -189,7 +192,7 @@ mod tests {
             Err(ArenaError::Version(2))
         ));
         assert!(matches!(Arena::from_ron("("), Err(ArenaError::Parse(_))));
-        let out = GREYBOX.replace("bounds_half: 6.0", "bounds_half: 1.0");
+        let out = GREYBOX.replace("bounds_half: 12.0", "bounds_half: 1.0");
         assert!(matches!(Arena::from_ron(&out), Err(ArenaError::Invalid(_))));
         let view = GREYBOX.replace("view: 0", "view: 4");
         assert!(matches!(
@@ -201,7 +204,7 @@ mod tests {
     #[test]
     fn bounds_edge_is_inclusive() {
         let arena = greybox();
-        assert!(arena.in_bounds(Vec3::new(6.0, 0.0, -6.0)));
-        assert!(!arena.in_bounds(Vec3::new(6.01, 0.0, 0.0)));
+        assert!(arena.in_bounds(Vec3::new(12.0, 0.0, -12.0)));
+        assert!(!arena.in_bounds(Vec3::new(12.01, 0.0, 0.0)));
     }
 }
