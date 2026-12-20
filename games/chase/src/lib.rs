@@ -139,12 +139,14 @@ impl Simulation for ChaseSim {
         // In a match, runners stand frozen while waiting and once it is over.
         let frozen = self.rules.is_some() && !matches!(s.game.phase, Phase::Chase(_));
         let walls = self.rules.is_none().then_some(self.bounds_half);
-        for (r, input) in s.runners.iter_mut().zip(inputs) {
+        let chaser = usize::from(s.game.chaser);
+        for (i, (r, input)) in s.runners.iter_mut().zip(inputs).enumerate() {
             if frozen {
                 break;
             }
             let before = r.feet;
-            runner::step(r, input, s.view, &self.world, &self.tuning, walls);
+            let chasing = i == chaser;
+            runner::step(r, input, s.view, &self.world, &self.tuning, walls, chasing);
             let moved = Vec3::new(r.feet.x - before.x, 0.0, r.feet.z - before.z).length();
             let speed = Vec3::new(r.velocity.x, 0.0, r.velocity.z).length();
             r.phase = (r.phase + moved / mannequin::stride(speed, &self.tuning)).fract();
@@ -205,6 +207,15 @@ impl Simulation for ChaseSim {
             c.write_u8(u8::from(r.crouch_held));
             c.write_u8(u8::from(r.crouched));
             c.write_u8(r.slide_ticks);
+            match r.action {
+                None => c.write_u8(0),
+                Some(a) => {
+                    c.write_u8(1 + a.kind as u8);
+                    c.write_u8(a.ticks);
+                }
+            }
+            c.write_u8(u8::from(r.action_held));
+            c.write_u8(r.action_cooldown);
             c.write_u8(r.wall_cooldown);
             c.write_u8(r.wall_ticks);
             for v in [r.wall_normal, r.last_wall_jump] {
@@ -331,6 +342,25 @@ mod tests {
         // Tagged by a hand, before the bodies (0.6 m apart at contact) meet.
         let gap = sim.state.runners[1].feet.x - sim.state.runners[0].feet.x;
         assert!(gap > 0.3, "tagged at {gap} m");
+    }
+
+    #[test]
+    fn a_lunge_tags_from_out_of_reach_or_falls_short() {
+        let lunge = InputFrame {
+            buttons: runner::ACTION_BIT,
+            ..toward(Vec3::X)
+        };
+        let idle = InputFrame::default();
+        for (gap, reaches) in [(2.3, true), (4.5, false)] {
+            let mut sim = sim_at([-4.5, -4.5], [-4.5 + gap, -4.5]);
+            sim.step(&[idle, idle]);
+            assert!(!sim.state.tagged);
+            sim.step(&[lunge, idle]);
+            for _ in 0..60 {
+                sim.step(&[idle, idle]);
+            }
+            assert_eq!(sim.state.tagged, reaches, "gap {gap} m");
+        }
     }
 
     #[test]

@@ -5,7 +5,8 @@
 //! Walking is the default; holding sprint runs (docs/MOVES.md). Player 1:
 //! WASD, Left Shift sprint, Space jump (tap hops, hold jumps fully), C crouch,
 //! F action. Player 2: arrows, Right Shift, Enter, Right Ctrl, Right Alt.
-//! Crouch and action are mapped but do nothing yet (moveset 2). Q and E orbit the shared
+//! Crouch held crouches, pressed at sprint speed slides; the action button
+//! jukes for the evader and lunges for the chaser. Q and E orbit the shared
 //! camera 90 degrees left or right (ADR-0002); they go through player 1's
 //! input, so replays keep them. The orbit animates on the render side only.
 //! G switches between the glyph and lit looks; F1 toggles the collider

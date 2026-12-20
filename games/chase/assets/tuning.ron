@@ -32,6 +32,17 @@
     slide_min_speed: 5.5,
     slide_decel: 5.0,
     slide_max_ticks: 40,
+    // Action button by role (docs/MOVES.md). Juke (evader): a burst to the
+    // side of about juke_speed * juke_ticks / 60 m, then a cooldown. Lunge
+    // (chaser): a dive with the arms out, then down for lunge_recover_ticks
+    // after landing, then a cooldown.
+    juke_speed: 8.0,
+    juke_ticks: 8,
+    juke_cooldown_ticks: 60,
+    lunge_speed: 9.0,
+    lunge_up_speed: 3.5,
+    lunge_recover_ticks: 40,
+    lunge_cooldown_ticks: 30,
     // Vault: running into an obstacle this high (above the feet) and at most
     // this deep hops over it without a button.
     vault_min_height: 0.3,

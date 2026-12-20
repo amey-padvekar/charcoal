@@ -67,7 +67,7 @@ Decided with the project owner (2026-12-20): walk is the default and sprint is h
 
 | Move | Status | How it works | Cost / counter |
 | --- | --- | --- | --- |
-| Juke (sidestep) | Moveset 2 | Quick burst to the side relative to facing | Cooldown: no second one right away |
+| Juke (sidestep) | Have | Quick burst to the side relative to facing | Cooldown: no second one right away |
 | Stutter step (feint) | Suggested | A short stop-start that fakes a direction change without spending the juke | Loses ground if read |
 | Corner pivot | Suggested, high value | A hand on an obstacle corner or pole turns the runner sharply around it without losing speed. Core to looping around obstacles in a chase | Only at corners and poles |
 | Pole swing | Suggested, high value | Grab a pole or bar and swing around it, leaving at a new angle. The format's arena is "full of obstacles to vault, climb and swing around" (`ARCHITECTURE.md` §1.4) | Needs poles in the arena |
@@ -78,7 +78,7 @@ Decided with the project owner (2026-12-20): walk is the default and sprint is h
 
 | Move | Status | How it works | Cost / counter |
 | --- | --- | --- | --- |
-| Lunge / dive | Moveset 2 | Dive forward: hand reach grows by about 1 m for the dive | Long recovery on the ground if it misses |
+| Lunge / dive | Have | Dive forward: hand reach grows by about 1 m for the dive | Long recovery on the ground if it misses |
 | Cut-off burst | Suggested | A short acceleration when changing direction toward the evader, to close a corner | Cooldown |
 
 ## Arena pieces the moves need
@@ -97,7 +97,7 @@ Each new move gets a training-course station and a check in the course bot test,
 
 1. **Controls rework (done):** walk as default, sprint held, the crouch and action buttons mapped (no effect yet), variable jump.
 2. **Crouch and slide (done),** with a 1.0 m body capsule (also the tag body), a headroom check before standing or jumping, and a low bar station on the training course.
-3. **Juke and lunge** on the action button by role.
+3. **Juke and lunge (done)** on the action button by role. Juke: about 1 m sideways in 8 ticks, keeping the run, 1 s cooldown. Lunge: a 9 m/s dive with the arms out (hands about 1 m ahead), then 0.67 s down after landing and a 0.5 s cooldown.
 4. **Landing roll and stumble.**
 5. **Arena pieces** (bars, gaps), training stations and bot checks for each move.
 6. **Suggested moves,** best first: corner pivot and pole swing, then kong vault, wall-run up, tic-tac, stutter step, ledge shimmy, quick 180, cut-off burst, drop to hang, precision landing, underbar.

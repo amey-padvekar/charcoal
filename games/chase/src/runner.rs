@@ -95,6 +95,16 @@ pub struct Tuning {
     pub slide_decel: f32,
     /// Longest slide.
     pub slide_max_ticks: u8,
+    /// Juke: sideways speed, how long it lasts, then the wait before the next.
+    pub juke_speed: f32,
+    pub juke_ticks: u8,
+    pub juke_cooldown_ticks: u8,
+    /// Lunge: forward and upward speed of the dive, the time down after
+    /// landing, then the wait before the next.
+    pub lunge_speed: f32,
+    pub lunge_up_speed: f32,
+    pub lunge_recover_ticks: u8,
+    pub lunge_cooldown_ticks: u8,
     pub vault_speed: f32,
     pub vault_rise_speed: f32,
     pub vault_clearance: f32,
@@ -159,6 +169,9 @@ impl Tuning {
             ("crouch_speed", t.crouch_speed),
             ("slide_min_speed", t.slide_min_speed),
             ("slide_decel", t.slide_decel),
+            ("juke_speed", t.juke_speed),
+            ("lunge_speed", t.lunge_speed),
+            ("lunge_up_speed", t.lunge_up_speed),
             ("vault_speed", t.vault_speed),
             ("vault_rise_speed", t.vault_rise_speed),
             ("vault_clearance", t.vault_clearance),
@@ -207,6 +220,12 @@ pub struct Runner {
     pub crouched: bool,
     /// Ticks into a slide; 0 when not sliding.
     pub slide_ticks: u8,
+    /// Juke, lunge or lunge recovery in progress, if any.
+    pub action: Option<Action>,
+    /// Action was held last tick (actions fire on the press).
+    pub action_held: bool,
+    /// Ticks until the action can be used again.
+    pub action_cooldown: u8,
     /// Vault or climb in progress, if any.
     pub path: Option<PathMove>,
     /// Hanging from a ledge, if so.
@@ -246,6 +265,24 @@ pub struct WallRun {
 pub enum Move {
     Vault,
     Climb,
+}
+
+/// The role's action button (docs/MOVES.md): the evader jukes, the chaser lunges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    /// Quick burst to the side.
+    Juke,
+    /// Dive forward with the arms out: longer reach.
+    Lunge,
+    /// Down after a lunge, getting up.
+    Recover,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Action {
+    pub kind: ActionKind,
+    /// Ticks since it started.
+    pub ticks: u8,
 }
 
 /// A scripted move: the feet follow `from` to `over` (rising to clear the
@@ -297,7 +334,8 @@ pub fn wish_direction(input: &InputFrame, view: u8) -> Vec3 {
     (right * x + away * y).clamp_length_max(1.0)
 }
 
-/// Advance one runner by one tick.
+/// Advance one runner by one tick. `chasing` picks the action button's
+/// move: lunge for the chaser, juke for the evader.
 pub fn step(
     r: &mut Runner,
     input: &InputFrame,
@@ -305,6 +343,7 @@ pub fn step(
     world: &StaticWorld,
     t: &Tuning,
     walls: Option<f32>,
+    chasing: bool,
 ) {
     let wish = wish_direction(input, view);
     let jump_down = input.pressed(JUMP_BIT);
@@ -317,6 +356,10 @@ pub fn step(
     let crouch_down = input.pressed(CROUCH_BIT);
     let crouch_pressed = crouch_down && !r.crouch_held;
     r.crouch_held = crouch_down;
+    let action_down = input.pressed(ACTION_BIT);
+    let action_pressed = action_down && !r.action_held;
+    r.action_held = action_down;
+    r.action_cooldown = r.action_cooldown.saturating_sub(1);
     if r.grounded {
         r.coyote = t.coyote_ticks;
     } else {
@@ -368,10 +411,14 @@ pub fn step(
     if r.path.is_none() {
         crouch_and_slide(r, crouch_down, crouch_pressed, sprint, world, t);
     }
-    if r.path.is_none() && r.grounded && !r.crouched {
+    if r.path.is_none() {
+        advance_action(r, wish, action_pressed, chasing, t);
+    }
+    if r.path.is_none() && r.grounded && !r.crouched && r.action.is_none() {
         r.path = plan_ground_move(r, wish, world, t);
     }
     if r.path.is_none()
+        && r.action.is_none()
         && !r.grounded
         && r.regrab == 0
         && let Some((feet, h)) = try_grab(r, wish, world, t)
@@ -407,7 +454,13 @@ pub fn step(
         return;
     }
 
-    if r.wall_run.is_none() && !r.grounded && !kicked && sprint && r.wall_cooldown == 0 {
+    if r.wall_run.is_none()
+        && r.action.is_none()
+        && !r.grounded
+        && !kicked
+        && sprint
+        && r.wall_cooldown == 0
+    {
         r.wall_run = start_wall_run(r, wish, world, t);
         if r.wall_run.is_some() {
             r.velocity.y = r.velocity.y.max(t.wallrun_up_speed);
@@ -434,6 +487,12 @@ pub fn step(
         w.dir * along - w.normal
     } else if kicked {
         flat
+    } else if let Some(a) = r.action {
+        // Juke and lunge carry their burst; recovery brakes to a stop.
+        match a.kind {
+            ActionKind::Juke | ActionKind::Lunge => flat,
+            ActionKind::Recover => move_toward(flat, Vec3::ZERO, t.ground_brake * DT),
+        }
     } else if r.slide_ticks > 0 {
         // Locked to its direction, slowing down.
         let speed = flat.length();
@@ -453,7 +512,9 @@ pub fn step(
     r.velocity.x = flat.x;
     r.velocity.z = flat.z;
 
+    let diving = r.action.is_some_and(|a| a.kind != ActionKind::Juke);
     let jumped = !kicked
+        && !diving
         && r.jump_buffer > 0
         && (r.grounded || r.coyote > 0)
         && (!r.crouched || can_stand(r.feet, world));
@@ -569,8 +630,83 @@ pub fn step(
         }
     }
 
-    if r.velocity.x * r.velocity.x + r.velocity.z * r.velocity.z > 0.01 {
+    // A lunge lands into its recovery.
+    if r.grounded
+        && let Some(a) = r.action
+        && a.kind == ActionKind::Lunge
+        && a.ticks > 1
+    {
+        r.action = Some(Action {
+            kind: ActionKind::Recover,
+            ticks: 0,
+        });
+    }
+
+    // A juke keeps facing its run; everything else faces its motion.
+    let juking = r.action.is_some_and(|a| a.kind == ActionKind::Juke);
+    if !juking && r.velocity.x * r.velocity.x + r.velocity.z * r.velocity.z > 0.01 {
         r.heading = libm::atan2f(-r.velocity.z, r.velocity.x);
+    }
+}
+
+/// Forward along the runner's heading, on the ground plane.
+pub fn forward(r: &Runner) -> Vec3 {
+    Vec3::new(libm::cosf(r.heading), 0.0, -libm::sinf(r.heading))
+}
+
+/// Start an action on a press (on the ground, standing, off cooldown), or
+/// advance the one in progress.
+fn advance_action(r: &mut Runner, wish: Vec3, pressed: bool, chasing: bool, t: &Tuning) {
+    if let Some(mut a) = r.action {
+        a.ticks = a.ticks.saturating_add(1);
+        let (done, cooldown) = match a.kind {
+            ActionKind::Juke => (a.ticks >= t.juke_ticks, t.juke_cooldown_ticks),
+            // Ends on landing (see the end of `step`); a ledge or wall can't catch it.
+            ActionKind::Lunge => (false, 0),
+            ActionKind::Recover => (a.ticks >= t.lunge_recover_ticks, t.lunge_cooldown_ticks),
+        };
+        if done {
+            r.action = None;
+            r.action_cooldown = cooldown;
+        } else {
+            r.action = Some(a);
+        }
+        return;
+    }
+    if !pressed || !r.grounded || r.crouched || r.action_cooldown > 0 {
+        return;
+    }
+    let f = forward(r);
+    let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z);
+    if chasing {
+        // Dive the way the stick points, else straight ahead.
+        let dir = if wish.length_squared() > 0.09 {
+            wish.normalize()
+        } else {
+            f
+        };
+        r.velocity = dir * t.lunge_speed + Vec3::Y * t.lunge_up_speed;
+        r.grounded = false;
+        r.coyote = 0;
+        r.action = Some(Action {
+            kind: ActionKind::Lunge,
+            ticks: 0,
+        });
+    } else {
+        // Sideways toward the stick's side (left if it has none), keeping
+        // the forward run.
+        let side = wish - f * wish.dot(f);
+        let side = if side.length_squared() > 0.09 {
+            side.normalize()
+        } else {
+            Vec3::Y.cross(f)
+        };
+        let keep = f * flat.dot(f).max(0.0);
+        r.velocity = side * t.juke_speed + keep + Vec3::Y * r.velocity.y;
+        r.action = Some(Action {
+            kind: ActionKind::Juke,
+            ticks: 0,
+        });
     }
 }
 
@@ -954,6 +1090,8 @@ mod tests {
         hold_jump: bool,
         /// Last tick's jump was held by the rig, not asked for.
         auto_held: bool,
+        /// The runner's role: lunge on the action button, else juke.
+        chasing: bool,
     }
 
     impl Rig {
@@ -969,6 +1107,7 @@ mod tests {
                 runner: Runner::at(feet),
                 hold_jump: true,
                 auto_held: false,
+                chasing: false,
             }
         }
 
@@ -998,6 +1137,7 @@ mod tests {
                         &self.world,
                         &self.tuning,
                         Some(6.0),
+                        self.chasing,
                     );
                 }
                 self.auto_held = input.buttons & JUMP_BIT != 0 && !asked;
@@ -1008,6 +1148,7 @@ mod tests {
                     &self.world,
                     &self.tuning,
                     Some(6.0),
+                    self.chasing,
                 );
                 let (body, center) = body(&self.runner);
                 let center = self.runner.feet + Vec3::Y * center;
@@ -1257,6 +1398,78 @@ mod tests {
         // Walk out the far side and it stands.
         rig.run(Vec3::NEG_X, 0, 30);
         assert!(!rig.runner.crouched && rig.runner.feet.x < -3.6);
+    }
+
+    #[test]
+    fn juke_bursts_sideways_then_cools_down() {
+        let t = Tuning::from_ron(TUNING).unwrap();
+        let mut rig = Rig::in_arena(TRAINING, Vec3::new(-8.0, 0.0, 0.0));
+        rig.idle(5);
+        rig.run(Vec3::X, SPRINT_BIT, 15);
+        let (z0, vx) = (rig.runner.feet.z, rig.runner.velocity.x);
+        // A stick with no side to it jukes left (-Z when running +X).
+        rig.run(Vec3::X, SPRINT_BIT | ACTION_BIT, 1);
+        assert_eq!(rig.runner.action.map(|a| a.kind), Some(ActionKind::Juke));
+        rig.run(Vec3::X, SPRINT_BIT, usize::from(t.juke_ticks));
+        assert!(rig.runner.action.is_none());
+        let dz = rig.runner.feet.z - z0;
+        assert!((-1.3..-0.8).contains(&dz), "juked {dz} m");
+        assert!(rig.runner.velocity.x > 0.8 * vx, "kept the run");
+        // Not again until the cooldown is over; then toward the stick's side.
+        rig.run(Vec3::X, SPRINT_BIT | ACTION_BIT, 1);
+        assert!(rig.runner.action.is_none());
+        rig.run(Vec3::X, SPRINT_BIT, usize::from(t.juke_cooldown_ticks));
+        rig.run((Vec3::X + Vec3::Z).normalize(), SPRINT_BIT | ACTION_BIT, 1);
+        assert!(rig.runner.action.is_some() && rig.runner.velocity.z > 5.0);
+    }
+
+    #[test]
+    fn lunge_dives_then_lies_down_to_recover() {
+        let t = Tuning::from_ron(TUNING).unwrap();
+        let mut rig = Rig::in_arena(TRAINING, Vec3::new(-8.0, 0.0, 0.0));
+        rig.chasing = true;
+        rig.idle(5);
+        rig.run(Vec3::X, ACTION_BIT, 1);
+        assert_eq!(rig.runner.action.map(|a| a.kind), Some(ActionKind::Lunge));
+        assert!(!rig.runner.grounded);
+        let mut ticks = 0;
+        while rig.runner.action.map(|a| a.kind) == Some(ActionKind::Lunge) {
+            rig.run(Vec3::X, 0, 1);
+            ticks += 1;
+            assert!(ticks < 60, "never landed");
+        }
+        let landed = rig.runner.feet;
+        assert!(landed.x > -6.0, "dived only to {landed:?}");
+        // Down: the stick and jump do nothing until recovered.
+        rig.run(
+            Vec3::NEG_Z,
+            JUMP_BIT,
+            usize::from(t.lunge_recover_ticks) - 2,
+        );
+        assert!(rig.runner.grounded);
+        assert!(
+            rig.runner.feet.distance(landed) < 0.6,
+            "{:?}",
+            rig.runner.feet
+        );
+        rig.run(Vec3::NEG_Z, 0, 3);
+        assert!(rig.runner.action.is_none() && rig.runner.action_cooldown > 0);
+    }
+
+    #[test]
+    fn the_role_picks_the_action() {
+        for chasing in [false, true] {
+            let mut rig = Rig::in_arena(TRAINING, Vec3::new(-8.0, 0.0, 0.0));
+            rig.chasing = chasing;
+            rig.idle(5);
+            rig.run(Vec3::X, ACTION_BIT, 1);
+            let want = if chasing {
+                ActionKind::Lunge
+            } else {
+                ActionKind::Juke
+            };
+            assert_eq!(rig.runner.action.map(|a| a.kind), Some(want));
+        }
     }
 
     #[test]

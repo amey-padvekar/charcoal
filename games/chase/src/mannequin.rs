@@ -12,7 +12,7 @@ use core::f32::consts::{PI, TAU};
 use charcoal_math::{Mat4, Quat, Vec3};
 use charcoal_renderer::MeshData;
 
-use crate::runner::{Move, Runner, Tuning};
+use crate::runner::{ActionKind, Move, Runner, Tuning};
 use crate::view::{box_faces, mesh};
 
 pub const BONES: usize = 11;
@@ -131,6 +131,36 @@ pub fn pose(r: &Runner, phase: f32, t: &Tuning) -> Pose {
         let wall_side = usize::from(n.z < 0.0);
         p.arms[wall_side] = [2.4, 0.4];
         return p;
+    }
+    if let Some(a) = r.action {
+        match a.kind {
+            // Body near flat, arms reaching out ahead past the head.
+            ActionKind::Lunge => {
+                return Pose {
+                    lean: 1.25,
+                    arms: [[PI - 0.1, 0.0]; 2],
+                    legs: [[-0.3, 0.4], [-0.5, 0.6]],
+                    ..Pose::default()
+                };
+            }
+            // Down on the floor, then pushing up.
+            ActionKind::Recover => {
+                return Pose {
+                    lean: 1.2,
+                    arms: [[1.2, 0.6]; 2],
+                    legs: [[1.3, 2.2], [1.1, 2.2]],
+                    drop: 0.5,
+                    ..Pose::default()
+                };
+            }
+            // Leaning into the side step.
+            ActionKind::Juke => {
+                let mut p = run_cycle(phase, k);
+                let side = local(r, Vec3::new(r.velocity.x, 0.0, r.velocity.z));
+                p.roll = 0.35 * side.z.signum();
+                return p;
+            }
+        }
     }
     if r.slide_ticks > 0 {
         // Leaning back, lead leg out straight, trail leg folded under,
@@ -273,6 +303,29 @@ mod tests {
             }
         }
         (lo, hi)
+    }
+
+    #[test]
+    fn lunging_hands_reach_far_ahead() {
+        let feet = Vec3::ZERO;
+        let stand = Runner {
+            grounded: true,
+            ..Runner::default()
+        };
+        let lunge = Runner {
+            action: Some(crate::runner::Action {
+                kind: ActionKind::Lunge,
+                ticks: 3,
+            }),
+            ..Runner::default()
+        };
+        // Heading 0 faces +X.
+        let reach = |r: &Runner| {
+            let [a, b] = hands(r, feet, &pose(r, 0.0, &tuning()));
+            a.x.max(b.x)
+        };
+        assert!(reach(&stand) < 0.4, "standing {}", reach(&stand));
+        assert!(reach(&lunge) > 1.0, "lunging {}", reach(&lunge));
     }
 
     #[test]
