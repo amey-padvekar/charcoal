@@ -222,6 +222,20 @@ pub struct Scene<'a> {
     /// farthest first, so what is behind them shows through.
     pub instances: &'a [Instance],
     pub lines: &'a [Line],
+    /// HUD text, drawn in cells over everything in both looks.
+    pub text: &'a [Text],
+}
+
+/// HUD text drawn in cells over the frame (TS_ENGINE_LOOK.md §9), on an
+/// opaque background so it reads over anything. Negative `col` and `row`
+/// count from the right and bottom edges (-1 is the last cell).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Text {
+    pub col: i32,
+    pub row: i32,
+    pub text: String,
+    /// Linear RGBA; alpha is ignored.
+    pub color: [f32; 4],
 }
 
 #[repr(C)]
@@ -298,6 +312,11 @@ impl<W: RenderTarget> Renderer<W> {
     /// Uploads a mesh for later frames to draw.
     pub fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
         self.gpu.add_mesh(mesh)
+    }
+
+    /// Columns and rows of the cell grid that [`Text`] positions refer to.
+    pub fn grid_size(&self) -> (u32, u32) {
+        self.gpu.grid_size()
     }
 
     /// Vsync is on by default. Off, frames present as fast as they render,
@@ -530,6 +549,7 @@ mod tests {
             look: Look::Lit,
             instances: &instances,
             lines: &[],
+            text: &[],
         };
         assert_eq!(gpu::draw_order(&scene), (vec![1, 4, 2, 0, 3], 2));
     }

@@ -8,7 +8,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::glyph::{Atlas, GlyphMaterial};
+use crate::glyph::{self, Atlas, GlyphMaterial};
 use crate::{Instance, Look, MeshData, MeshId, Scene, Vertex};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -63,6 +63,61 @@ struct GlyphGlobals {
     materials: [[f32; 4]; MAX_MATERIALS],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct UiGlobals {
+    /// cols, rows, cell_w, cell_h.
+    grid: [u32; 4],
+    bg: [f32; 4],
+}
+
+/// Background behind HUD text: darker than any arena colour, so text reads.
+const UI_BG: [f32; 4] = [0.004, 0.005, 0.01, 1.0];
+
+/// HUD cells, one texel per grid cell, rebuilt with the grid.
+struct UiTarget {
+    cells: wgpu::Texture,
+    bind: wgpu::BindGroup,
+}
+
+impl UiTarget {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        globals: &wgpu::Buffer,
+        atlas: &wgpu::TextureView,
+        cols: u32,
+        rows: u32,
+    ) -> Self {
+        let cells = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hud cells"),
+            size: wgpu::Extent3d {
+                width: cols,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = cells.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = bind(
+            device,
+            layout,
+            &[
+                globals.as_entire_binding(),
+                wgpu::BindingResource::TextureView(&view),
+                wgpu::BindingResource::TextureView(atlas),
+            ],
+        );
+        Self { cells, bind }
+    }
+}
+
 struct GpuMesh {
     vertices: wgpu::Buffer,
     count: u32,
@@ -108,6 +163,10 @@ pub(crate) struct Gpu {
     lines: wgpu::Buffer,
     line_capacity: usize,
     grid: Grid,
+    ui_pipeline: wgpu::RenderPipeline,
+    ui_globals: wgpu::Buffer,
+    ui_atlas: wgpu::TextureView,
+    ui: UiTarget,
 }
 
 impl Gpu {
@@ -230,7 +289,28 @@ impl Gpu {
             width,
             height,
         );
+        let ui_globals = buffer(
+            &device,
+            "hud globals",
+            size_of::<UiGlobals>(),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let ui_shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
+        let ui_pipeline = fullscreen_pipeline(&device, &ui_shader, &glyph_layout, format, "ui");
+        let ui_atlas = atlas_texture(&device, &queue, &Atlas::ui(CELL_W, CELL_H));
+        let ui = UiTarget::new(
+            &device,
+            &glyph_layout,
+            &ui_globals,
+            &ui_atlas,
+            grid.cols,
+            grid.rows,
+        );
         Self {
+            ui_pipeline,
+            ui_globals,
+            ui_atlas,
+            ui,
             depth: depth_view(&device, width, height, false),
             lines: vertex_buffer::<LineVertex>(&device, "lines", 64),
             line_capacity: 64,
@@ -295,6 +375,14 @@ impl Gpu {
             &self.atlas_view,
             width,
             height,
+        );
+        self.ui = UiTarget::new(
+            &self.device,
+            &self.glyph_layout,
+            &self.ui_globals,
+            &self.ui_atlas,
+            self.grid.cols,
+            self.grid.rows,
         );
     }
 
@@ -437,6 +525,37 @@ impl Gpu {
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_vertex_buffer(0, self.lines.slice(..));
             pass.draw(0..line_vertices.len() as u32, 0..1);
+        }
+        if !scene.text.is_empty() {
+            let (cols, rows) = (self.grid.cols, self.grid.rows);
+            self.queue.write_buffer(
+                &self.ui_globals,
+                0,
+                bytemuck::bytes_of(&UiGlobals {
+                    grid: [cols, rows, CELL_W, CELL_H],
+                    bg: UI_BG,
+                }),
+            );
+            let cells = glyph::ui_layout(cols, rows, scene.text);
+            self.queue.write_texture(
+                self.ui.cells.as_image_copy(),
+                bytemuck::cast_slice(&cells),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(cols * 4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: cols,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let targets = [color_attachment(output, None)];
+            let mut pass = begin(&mut encoder, "hud pass", &targets, None);
+            pass.set_pipeline(&self.ui_pipeline);
+            pass.set_bind_group(0, &self.ui.bind, &[]);
+            pass.draw(0..3, 0..1);
         }
         encoder
     }

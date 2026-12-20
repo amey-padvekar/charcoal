@@ -7,6 +7,7 @@
 //! snapshots, and the static world and tuning stay outside it.
 
 pub mod arena;
+pub mod hud;
 pub mod mannequin;
 pub mod rules;
 pub mod runner;
@@ -53,6 +54,11 @@ pub struct ChaseSim {
 }
 
 impl ChaseSim {
+    /// The match rules, or `None` in practice.
+    pub fn rules(&self) -> Option<&Rules> {
+        self.rules.as_ref()
+    }
+
     pub fn tuning(&self) -> &Tuning {
         &self.tuning
     }

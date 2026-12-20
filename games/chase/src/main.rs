@@ -314,7 +314,10 @@ impl App for Game {
                 lines.extend(view::cross(h, chase::tag::HAND_RADIUS, TAG_COLOR));
             }
         }
+        let (cols, _) = renderer.grid_size();
+        let text = chase::hud::hud(&self.sim.state, self.sim.rules(), cols, RUNNER_COLORS);
         let scene = Scene {
+            text: &text,
             clear: CLEAR,
             camera,
             sun,

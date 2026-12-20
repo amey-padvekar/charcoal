@@ -22,6 +22,14 @@ pub const OUTLINE: &str = "|-/\\";
 /// Fallback ramp for material 0, "unassigned" (spec §4, `LUMINANCE`).
 pub const LUMINANCE: &str = " .:-=+*#%@";
 
+/// Characters the HUD can draw (TS_ENGINE_LOOK.md §9): printable ASCII and
+/// box-drawing frames. Code `i` is the `i`-th character; others draw as `?`.
+pub const UI_CHARS: &str = concat!(
+    " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`",
+    "abcdefghijklmnopqrstuvwxyz{|}~",
+    "─│┌┐└┘├┤┬┴┼═║╔╗╚╝█▀▄",
+);
+
 /// One surface type of the glyph look.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlyphMaterial {
@@ -91,16 +99,23 @@ impl Atlas {
             push(&mut atlas, c, raster.glyph(c));
         }
 
-        // Interleave the slots row by row into one strip.
-        let (w, h) = (cell_w as usize, cell_h as usize);
-        atlas.pixels = vec![0; slots.len() * w * h];
-        for (i, slot) in slots.iter().enumerate() {
-            for y in 0..h {
-                let dst = y * slots.len() * w + i * w;
-                atlas.pixels[dst..dst + w].copy_from_slice(&slot[y * w..(y + 1) * w]);
-            }
-        }
+        atlas.pixels = strip(&slots, cell_w, cell_h);
         atlas
+    }
+
+    /// The HUD's own atlas: one slot per [`UI_CHARS`] character, no ramps.
+    pub fn ui(cell_w: u32, cell_h: u32) -> Self {
+        let font = Font::from_bytes(FONT, FontSettings::default()).expect("bundled font parses");
+        let raster = Raster::new(&font, cell_w, cell_h);
+        let slots: Vec<Vec<u8>> = UI_CHARS.chars().map(|c| raster.glyph(c)).collect();
+        Atlas {
+            cell_w,
+            cell_h,
+            pixels: strip(&slots, cell_w, cell_h),
+            codes: UI_CHARS.chars().collect(),
+            ramps: Vec::new(),
+            outline: 0,
+        }
     }
 
     pub fn width(&self) -> u32 {
@@ -170,6 +185,44 @@ impl<'a> Raster<'a> {
     }
 }
 
+/// Interleaves cell-sized slots row by row into one strip, slot `i` at x = i * cell_w.
+fn strip(slots: &[Vec<u8>], cell_w: u32, cell_h: u32) -> Vec<u8> {
+    let (w, h) = (cell_w as usize, cell_h as usize);
+    let mut pixels = vec![0; slots.len() * w * h];
+    for (i, slot) in slots.iter().enumerate() {
+        for y in 0..h {
+            let dst = y * slots.len() * w + i * w;
+            pixels[dst..dst + w].copy_from_slice(&slot[y * w..(y + 1) * w]);
+        }
+    }
+    pixels
+}
+
+/// HUD cells for a `cols` x `rows` grid, row-major: linear RGB as bytes,
+/// then the [`UI_CHARS`] code plus one (0 where no text is).
+pub(crate) fn ui_layout(cols: u32, rows: u32, texts: &[crate::Text]) -> Vec<[u8; 4]> {
+    let (cols, rows) = (cols as i32, rows as i32);
+    let mut cells = vec![[0u8; 4]; (cols * rows) as usize];
+    let unknown = UI_CHARS.chars().position(|c| c == '?').unwrap_or(0);
+    for t in texts {
+        let row = if t.row < 0 { rows + t.row } else { t.row };
+        let col = if t.col < 0 { cols + t.col } else { t.col };
+        if !(0..rows).contains(&row) {
+            continue;
+        }
+        let [r, g, b, _] = t.color.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        for (i, c) in t.text.chars().enumerate() {
+            let x = col + i as i32;
+            if !(0..cols).contains(&x) {
+                continue;
+            }
+            let code = UI_CHARS.chars().position(|u| u == c).unwrap_or(unknown);
+            cells[(row * cols + x) as usize] = [r, g, b, code as u8 + 1];
+        }
+    }
+    cells
+}
+
 fn ink(bitmap: &[u8]) -> u32 {
     bitmap.iter().map(|&v| u32::from(v)).sum()
 }
@@ -189,6 +242,39 @@ mod tests {
                 exposure: 3.0,
             }],
         )
+    }
+
+    #[test]
+    fn ui_atlas_and_layout() {
+        let ui = Atlas::ui(8, 14);
+        assert_eq!(ui.codes.len(), UI_CHARS.chars().count());
+        assert!(ui.codes.len() < 255);
+        assert_eq!(ui.pixels.len(), ui.codes.len() * 8 * 14);
+        let text = |col, row, s: &str| crate::Text {
+            col,
+            row,
+            text: s.into(),
+            color: [1.0, 0.5, 0.0, 1.0],
+        };
+        let code = |c| UI_CHARS.chars().position(|u| u == c).unwrap() as u8 + 1;
+        // "Hi" at the top left, "┐" at the bottom right corner, an unknown
+        // character as '?', and text running off the edge clipped.
+        let cells = ui_layout(
+            4,
+            3,
+            &[
+                text(0, 0, "Hi"),
+                text(-1, -1, "┐"),
+                text(1, 1, "é"),
+                text(3, 0, "xyz"),
+            ],
+        );
+        assert_eq!(cells[0], [255, 128, 0, code('H')]);
+        assert_eq!(cells[1][3], code('i'));
+        assert_eq!(cells[2][3], 0, "no text here");
+        assert_eq!(cells[3][3], code('x'));
+        assert_eq!(cells[4 + 1][3], code('?'));
+        assert_eq!(cells[11][3], code('┐'));
     }
 
     #[test]

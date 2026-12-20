@@ -99,6 +99,13 @@ fn greybox_glyph_grid_matches_snapshot() {
         look: Look::Glyph,
         instances: &instances,
         lines: &[],
+        // Runs the HUD pass too; the cell snapshot is the world grid, so it stays the same.
+        text: &[charcoal_renderer::Text {
+            col: -12,
+            row: 0,
+            text: "┌ HUD 0:20 ┐".into(),
+            color: [1.0; 4],
+        }],
     });
     assert_eq!((grid.cols, grid.rows), (160, 56));
     let got = grid.text();
