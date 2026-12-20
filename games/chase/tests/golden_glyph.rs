@@ -15,6 +15,8 @@ use std::path::PathBuf;
 use charcoal_math::Vec3;
 use charcoal_renderer::{Headless, Instance, Look, Scene};
 use chase::arena::{Arena, GREYBOX};
+use chase::mannequin;
+use chase::runner::{Runner, TUNING, Tuning};
 use chase::view;
 
 /// Largest share of cells allowed to differ from the snapshot.
@@ -63,13 +65,32 @@ fn greybox_glyph_grid_matches_snapshot() {
         color: [0.95, 0.55, 0.15, 1.0],
         material: view::MARKER,
     }));
-    let runner = gpu.add_mesh(&view::runner_mesh());
-    instances.extend(feet.iter().map(|f| Instance {
-        mesh: runner,
-        transform: view::runner_transform(*f, 0.0),
-        color: [0.95, 0.55, 0.15, 1.0],
-        material: view::RUNNER,
-    }));
+    // Mannequins: the open one mid-sprint, the hidden one standing.
+    let bones: Vec<_> = mannequin::meshes()
+        .iter()
+        .map(|m| gpu.add_mesh(m))
+        .collect();
+    let tuning = Tuning::from_ron(TUNING).unwrap();
+    for (f, speed) in feet.iter().zip([tuning.sprint_speed, 0.0]) {
+        let r = Runner {
+            feet: *f,
+            velocity: Vec3::new(speed, 0.0, 0.0),
+            grounded: true,
+            ..Runner::default()
+        };
+        let pose = mannequin::pose(&r, 0.25, &tuning);
+        instances.extend(
+            mannequin::transforms(&r, *f, &pose)
+                .into_iter()
+                .zip(&bones)
+                .map(|(transform, mesh)| Instance {
+                    mesh: *mesh,
+                    transform,
+                    color: [0.95, 0.55, 0.15, 1.0],
+                    material: view::RUNNER,
+                }),
+        );
+    }
 
     let grid = gpu.cells(&Scene {
         clear: [0.02, 0.024, 0.04, 1.0],

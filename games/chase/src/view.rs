@@ -233,7 +233,7 @@ pub fn camera(arena: &Arena, yaw: f32) -> OrthoCamera {
     cam
 }
 
-fn mesh(faces: &[Vec<Vec3>]) -> MeshData {
+pub(crate) fn mesh(faces: &[Vec<Vec3>]) -> MeshData {
     let refs: Vec<&[Vec3]> = faces.iter().map(Vec::as_slice).collect();
     MeshData::from_faces(&refs)
 }
@@ -287,7 +287,7 @@ fn capsule_faces(radius: f32, height: f32, segments: usize, cap_rings: usize) ->
 }
 
 /// Faces of a box centred on the origin, counter-clockwise from outside.
-fn box_faces(h: Vec3) -> Vec<Vec<Vec3>> {
+pub(crate) fn box_faces(h: Vec3) -> Vec<Vec<Vec3>> {
     let p = |x: f32, y: f32, z: f32| Vec3::new(x * h.x, y * h.y, z * h.z);
     vec![
         vec![

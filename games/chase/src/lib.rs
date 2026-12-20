@@ -7,6 +7,7 @@
 //! snapshots, and the static world and tuning stay outside it.
 
 pub mod arena;
+pub mod mannequin;
 pub mod runner;
 pub mod view;
 
@@ -39,6 +40,10 @@ pub struct ChaseSim {
 
 impl ChaseSim {
     /// Runners start on the arena's first two spawns.
+    pub fn tuning(&self) -> &Tuning {
+        &self.tuning
+    }
+
     /// Swaps the tuning, for hot reload. Tuning is not `SimState`, so a
     /// change takes effect on the next tick and replays made before it no
     /// longer match.
