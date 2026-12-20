@@ -984,6 +984,8 @@ The MVP is the target game (1.4) at its smallest complete form: one player can p
 
 Indicative, for one developer working consistently. About 10-11 months to the MVP; not a guaranteed schedule. Each milestone ends with something playable or measurable.
 
+**Superseded order:** ADR-0003 moves online rollback after the couch game loop, VS CPU, characters, solo progression and arena tools, and makes local two-player a product mode. The table below is the original plan; the milestone descriptions still apply where ADR-0003 does not change them. The gameplay loop is in `docs/GAME_LOOP.md`.
+
 | Milestone                      | Weeks | Outcome                                           |
 | ------------------------------ | ----- | ------------------------------------------------- |
 | M1 Deterministic foundation    | 1-3   | Window, GPU, fixed tick, replay checksums         |

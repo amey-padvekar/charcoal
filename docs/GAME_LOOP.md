@@ -1,0 +1,62 @@
+# Gameplay loop
+
+How the chase-tag game keeps players coming back. Scope and decisions come from ADR-0003: couch 1v1 and VS CPU first, quick and long sessions, pay once. Online play comes after this loop is polished. The format itself (20 s chases, scoring, sudden death) is `ARCHITECTURE.md` §1.4 and lives in `games/chase/src/rules.rs`.
+
+## Players and sessions
+
+| Who | Quick session (3-5 min) | Long session (30 min or more) |
+| --- | --- | --- |
+| Two people on one couch | Quick match, then instant rematch | Series (best of 3 or 5), head-to-head record kept between sessions |
+| One player against the CPU | Quick match against a chosen CPU | CPU circuit, time trials and the daily challenge |
+
+Match formats, all on the existing rules:
+
+- **Quick match:** 6 chases, about 3 minutes.
+- **Standard match:** 16 chases (the spec's default), about 7 minutes.
+- **Series:** best of 3 or 5 matches, with a running series score between them.
+
+## Loop 1: the chase (20 s)
+
+The core is reading the opponent, committing to a route, and the near miss. Make it readable and quick to restart:
+
+- **Last 5 seconds feel different:** the clock pulses and the music lifts.
+- **Near misses show:** a hand that passes within about 0.3 m of the evader without tagging flashes on screen, and counts for the post-match stats.
+- **Each move has a payoff and a risk:** wall-run into kick, vault chains and corner cuts are faster, but they commit the runner. Tuning keeps that true.
+- **Fast reset:** 2 s at the spawns, then go. No dead time.
+
+## Loop 2: the match (3-7 min)
+
+The rules already give an arc: the winner stays evader, so survivals build momentum, and a tie goes to sudden death. Show it:
+
+- **Momentum on the HUD:** a survival streak ("3 in a row") and the score gap.
+- **Post-match summary:** longest evasion, fastest tag, near misses, moves used, each player's best chase. Numbers to beat next time.
+- **Instant rematch:** one button, same players and settings. "One more" must cost nothing.
+- **Pause** that both players can see, and a controller assignment screen so each player knows their pad.
+
+## Loop 3: the session (why play today)
+
+Every match is already a deterministic input replay of a few kilobytes, which makes these cheap:
+
+- **Highlights:** the closest chase and the longest evasion of each match are kept as replays, watchable from any of the four camera views.
+- **Time trials with ghosts:** the training course and arena routes against your best run, shown as a translucent ghost runner.
+- **Daily challenge:** one arena and one condition per day, from a seed made from the date. Local only: no server, and everyone with the same date gets the same challenge.
+- **CPU circuit:** a ladder of CPU opponents of rising difficulty across the arenas, with a record per arena. This is the long solo session.
+
+## Loop 4: the long term (mastery and identity)
+
+- **Records:** personal bests per arena and mode, the couch head-to-head record, and circuit progress, in a local profile.
+- **Cosmetic unlocks earned by playing,** never bought (pay once): runner colours, glyph styles, trail characters, tag effects. They fit the glyph look and cost little to make. Nothing that changes how a runner moves or tags: the game is a fair 1v1.
+- **Arena variety:** the 8 x 8 m variant and new layouts keep routes fresh; the arena editor (M9) could later let players build their own.
+
+## Rules for building it
+
+- Anything that changes gameplay lives in `SimState` and the checksum. Feedback (effects, shake, sound, HUD) stays on the render side, like the mannequin. Online play then works without rework.
+- A sim-step cost budget keeps the online rollback target (under 4 ms per frame) in reach while features are added.
+- The profile is a versioned RON file. Stats are computed from match events, not stored as raw memory.
+
+## First steps
+
+1. Rematch, streaks on the HUD, near-miss feedback and the post-match summary: cheap, and they make couch play sticky now.
+2. Title screen, mode select (quick, standard, series), controller assignment and pause.
+3. Local profile with records and the head-to-head record.
+4. Then VS CPU (M6), so a solo player always has an opponent.
