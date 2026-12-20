@@ -52,4 +52,17 @@
     // pushing away drops, and blocks grabbing for regrab_ticks.
     hang_climb_ticks: 10,
     regrab_ticks: 15,
+    // Wall-run: airborne, sprinting this fast, beside a tall wall within
+    // reach and roughly parallel to it. Starts with a lift, then weak gravity.
+    wallrun_min_speed: 5.5,
+    wallrun_reach: 0.35,
+    wallrun_up_speed: 3.0,
+    wallrun_gravity: 9.0,
+    wallrun_max_ticks: 45,
+    wallrun_cooldown_ticks: 20,
+    // Wall-jump: from a wall-run, a hang (jump while pushing away), or within
+    // wall_jump_window ticks of touching a wall in the air.
+    wall_jump_push: 5.5,
+    wall_jump_up: 7.0,
+    wall_jump_window: 6,
 )

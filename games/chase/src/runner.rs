@@ -2,8 +2,8 @@
 //!
 //! Camera-relative run and sprint, braking for sharp turns, gravity,
 //! collide-and-slide against the static arena, ground snap on slopes, jumps
-//! with coyote time and input buffering, and automatic vaults over low,
-//! thin obstacles. Climb, ledge hang, wall-run and wall-jump come next. Everything here runs inside
+//! with coyote time and input buffering, automatic vaults and climb-ups,
+//! ledge grab and hang, wall-runs and wall-jumps. Everything here runs inside
 //! the deterministic tick: float maths only through `libm` or IEEE-exact
 //! operations, no frame time, no unordered iteration.
 
@@ -87,6 +87,15 @@ pub struct Tuning {
     pub hang_drop: f32,
     pub hang_climb_ticks: u8,
     pub regrab_ticks: u8,
+    pub wallrun_min_speed: f32,
+    pub wallrun_reach: f32,
+    pub wallrun_up_speed: f32,
+    pub wallrun_gravity: f32,
+    pub wallrun_max_ticks: u8,
+    pub wallrun_cooldown_ticks: u8,
+    pub wall_jump_push: f32,
+    pub wall_jump_up: f32,
+    pub wall_jump_window: u8,
 }
 
 pub const TUNING_VERSION: u32 = 1;
@@ -136,6 +145,12 @@ impl Tuning {
             ("grab_reach", t.grab_reach),
             ("grab_max_rise_speed", t.grab_max_rise_speed),
             ("hang_drop", t.hang_drop),
+            ("wallrun_min_speed", t.wallrun_min_speed),
+            ("wallrun_reach", t.wallrun_reach),
+            ("wallrun_up_speed", t.wallrun_up_speed),
+            ("wallrun_gravity", t.wallrun_gravity),
+            ("wall_jump_push", t.wall_jump_push),
+            ("wall_jump_up", t.wall_jump_up),
         ];
         if let Some((name, _)) = fields.iter().find(|(_, v)| !(v.is_finite() && *v > 0.0)) {
             return Err(TuningError::Invalid(name));
@@ -167,6 +182,27 @@ pub struct Runner {
     pub hang: Option<Hang>,
     /// Ticks before the runner can grab a ledge again after dropping.
     pub regrab: u8,
+    /// Running along a wall, if so.
+    pub wall_run: Option<WallRun>,
+    /// Ticks before another wall-run can start.
+    pub wall_cooldown: u8,
+    /// Normal of the last wall touched in the air, and ticks left in which a
+    /// jump still kicks off it.
+    pub wall_normal: Vec3,
+    pub wall_ticks: u8,
+    /// Normal of the wall last kicked off since landing (zero if none), so
+    /// one wall cannot be climbed by kicking off it again and again.
+    pub last_wall_jump: Vec3,
+}
+
+/// Running along a wall: horizontal motion follows `dir`, gravity is weak.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WallRun {
+    /// Horizontal, out of the wall.
+    pub normal: Vec3,
+    /// Horizontal, along the wall in the running direction.
+    pub dir: Vec3,
+    pub ticks: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +284,12 @@ pub fn step(
     }
 
     r.regrab = r.regrab.saturating_sub(1);
+    r.wall_cooldown = r.wall_cooldown.saturating_sub(1);
+    r.wall_ticks = r.wall_ticks.saturating_sub(1);
+    if r.grounded {
+        r.last_wall_jump = Vec3::ZERO;
+    }
+    let mut kicked = false;
     if let Some(mut h) = r.hang {
         r.velocity = Vec3::ZERO;
         r.grounded = false;
@@ -260,13 +302,20 @@ pub fn step(
             top: h.top,
         };
         let climb = r.jump_buffer > 0 || (push > 0.5 && h.ticks >= t.hang_climb_ticks);
-        if push < -0.5 {
+        if push < -0.5 && r.jump_buffer > 0 {
+            // Kick off the wall, away and up.
+            r.hang = None;
+            r.regrab = t.regrab_ticks;
+            wall_jump(r, -h.dir, t);
+            kicked = true;
+        } else if push < -0.5 {
             // Let go and fall.
             r.hang = None;
             r.regrab = t.regrab_ticks;
             return;
         }
-        if climb && let Some(m) = climb_onto(r.feet, h.dir, &ledge, t, world) {
+        if kicked {
+        } else if climb && let Some(m) = climb_onto(r.feet, h.dir, &ledge, t, world) {
             r.jump_buffer = 0;
             r.hang = None;
             r.path = Some(m);
@@ -313,28 +362,55 @@ pub fn step(
         return;
     }
 
+    let sprint = input.pressed(SPRINT_BIT);
+    if r.wall_run.is_none() && !r.grounded && !kicked && sprint && r.wall_cooldown == 0 {
+        r.wall_run = start_wall_run(r, wish, world, t);
+        if r.wall_run.is_some() {
+            r.velocity.y = r.velocity.y.max(t.wallrun_up_speed);
+        }
+    }
+
     // Horizontal velocity eases toward the stick's target velocity.
-    let top = if input.pressed(SPRINT_BIT) {
-        t.sprint_speed
-    } else {
-        t.run_speed
-    };
-    let target = wish * top;
+    let top = if sprint { t.sprint_speed } else { t.run_speed };
     let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z);
-    let accel = if !r.grounded {
-        t.air_accel
-    } else if wish.length_squared() < 0.01 || target.dot(flat) < 0.0 {
-        // Stopping, or reversing: brake hard so sharp turns feel sharp.
-        t.ground_brake
+    let flat = if let Some(w) = r.wall_run {
+        // Along the wall at sprint speed, pressed lightly into it to keep contact.
+        let along = move_toward(
+            Vec3::X * flat.dot(w.dir).max(0.0),
+            Vec3::X * top,
+            t.ground_accel * DT,
+        )
+        .x;
+        w.dir * along - w.normal
+    } else if kicked {
+        flat
     } else {
-        t.ground_accel
+        let target = wish * top;
+        let accel = if !r.grounded {
+            t.air_accel
+        } else if wish.length_squared() < 0.01 || target.dot(flat) < 0.0 {
+            // Stopping, or reversing: brake hard so sharp turns feel sharp.
+            t.ground_brake
+        } else {
+            t.ground_accel
+        };
+        move_toward(flat, target, accel * DT)
     };
-    let flat = move_toward(flat, target, accel * DT);
     r.velocity.x = flat.x;
     r.velocity.z = flat.z;
 
-    let jumped = r.jump_buffer > 0 && (r.grounded || r.coyote > 0);
-    if jumped {
+    let jumped = !kicked && r.jump_buffer > 0 && (r.grounded || r.coyote > 0);
+    let wall = r.wall_run.map_or(r.wall_normal, |w| w.normal);
+    let wall_jumped = !jumped
+        && !kicked
+        && !r.grounded
+        && r.jump_buffer > 0
+        && (r.wall_run.is_some() || r.wall_ticks > 0)
+        && r.last_wall_jump.dot(wall) < 0.9;
+    if wall_jumped {
+        wall_jump(r, wall, t);
+    } else if kicked {
+    } else if jumped {
         r.velocity.y = t.jump_speed;
         r.jump_buffer = 0;
         r.coyote = 0;
@@ -345,7 +421,12 @@ pub fn step(
         let n = r.ground_normal;
         r.velocity.y = -(n.x * r.velocity.x + n.z * r.velocity.z) / n.y;
     } else {
-        r.velocity.y = (r.velocity.y - t.gravity * DT).max(-t.max_fall_speed);
+        let g = if r.wall_run.is_some() {
+            t.wallrun_gravity
+        } else {
+            t.gravity
+        };
+        r.velocity.y = (r.velocity.y - g * DT).max(-t.max_fall_speed);
     }
 
     depenetrate(r, world);
@@ -354,6 +435,11 @@ pub fn step(
     for n in move_and_slide(&mut r.feet, motion, world) {
         // Lose the velocity that pushed into the surface.
         r.velocity -= n * r.velocity.dot(n).min(0.0);
+        // Remember walls touched in the air, for wall-jumps.
+        if !was_grounded && n.y.abs() < 0.3 {
+            r.wall_normal = Vec3::new(n.x, 0.0, n.z).normalize();
+            r.wall_ticks = t.wall_jump_window;
+        }
     }
 
     // Ground check, and snap down to stay on slopes and small drops.
@@ -375,6 +461,29 @@ pub fn step(
             r.velocity.y = 0.0;
             r.grounded = true;
             r.ground_normal = hit.normal;
+        }
+    }
+
+    if let Some(mut w) = r.wall_run {
+        w.ticks += 1;
+        let center = r.feet + Vec3::Y * CENTER;
+        let touching = world
+            .sweep_capsule(CAPSULE, center, -w.normal * t.wallrun_reach)
+            .is_some_and(|h| h.normal.dot(w.normal) > 0.7);
+        let along = Vec3::new(r.velocity.x, 0.0, r.velocity.z).dot(w.dir);
+        let done = r.grounded
+            || !touching
+            || !sprint
+            || w.ticks >= t.wallrun_max_ticks
+            || wish.dot(w.normal) > 0.5
+            || along < 0.6 * t.wallrun_min_speed;
+        if done {
+            r.wall_run = None;
+            r.wall_cooldown = t.wallrun_cooldown_ticks;
+        } else {
+            r.wall_run = Some(w);
+            r.wall_normal = w.normal;
+            r.wall_ticks = t.wall_jump_window;
         }
     }
 
@@ -426,6 +535,65 @@ fn move_and_slide(feet: &mut Vec3, motion: Vec3, world: &StaticWorld) -> Vec<Vec
         normals.push(hit.normal);
     }
     normals
+}
+
+/// Kick off a wall with outward normal `n`: keep the speed along the wall,
+/// push away from it and jump.
+fn wall_jump(r: &mut Runner, n: Vec3, t: &Tuning) {
+    let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z);
+    let along = flat - n * flat.dot(n);
+    r.velocity = along + n * t.wall_jump_push + Vec3::Y * t.wall_jump_up;
+    r.jump_buffer = 0;
+    r.wall_run = None;
+    r.wall_ticks = 0;
+    r.wall_cooldown = t.wallrun_cooldown_ticks;
+    r.last_wall_jump = n;
+}
+
+/// A wall-run along a tall wall beside the runner, if it is moving fast
+/// enough, roughly parallel to it.
+fn start_wall_run(r: &Runner, wish: Vec3, world: &StaticWorld, t: &Tuning) -> Option<WallRun> {
+    let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z);
+    let speed = flat.length();
+    if speed < t.wallrun_min_speed {
+        return None;
+    }
+    let dir = flat / speed;
+    if wish.dot(dir) < 0.5 {
+        return None;
+    }
+    let center = r.feet + Vec3::Y * CENTER;
+    let left = Vec3::new(-dir.z, 0.0, dir.x);
+    for side in [left, -left] {
+        // A ray from the centre gives the face's own normal (a capsule
+        // sweep rounds it at edges) and only hits once the runner is beside it.
+        let Some(hit) = world.cast_ray(center, side, CAPSULE.radius + t.wallrun_reach) else {
+            continue;
+        };
+        // A wall face beside the runner, nearly parallel to its run. A corner
+        // edge gives a slanted normal and does not count.
+        if hit.normal.y.abs() > 0.3
+            || hit.normal.dot(side) > -0.7
+            || hit.normal.dot(dir).abs() > 0.35
+        {
+            continue;
+        }
+        let n = Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize();
+        // Tall enough: the wall is there at head height too.
+        let head = r.feet + Vec3::Y * (2.0 * CENTER - 0.1);
+        if world
+            .cast_ray(head, -n, t.wallrun_reach + CAPSULE.radius + 0.1)
+            .is_none()
+        {
+            continue;
+        }
+        return Some(WallRun {
+            normal: n,
+            dir: (dir - n * dir.dot(n)).normalize(),
+            ticks: 0,
+        });
+    }
+    None
 }
 
 /// The edge of an obstacle in front of the feet.
@@ -979,6 +1147,99 @@ mod tests {
         rig.run(Vec3::Z, 0, 12);
         rig.idle(60);
         assert!(rig.runner.grounded && (rig.runner.feet.y - 3.0).abs() < 0.03);
+    }
+
+    /// Sprint along the centre block's -Z face (z = -1) and jump beside it.
+    /// Returns once the wall-run starts.
+    fn start_wall_run(rig: &mut Rig) {
+        rig.idle(5);
+        rig.run(Vec3::X, SPRINT_BIT, 8);
+        rig.run(Vec3::X, SPRINT_BIT | JUMP_BIT, 1);
+        for _ in 0..30 {
+            rig.run(Vec3::X, SPRINT_BIT, 1);
+            if rig.runner.wall_run.is_some() {
+                return;
+            }
+        }
+        panic!("no wall-run; at {:?}", rig.runner.feet);
+    }
+
+    #[test]
+    fn wall_runs_along_the_centre_block() {
+        let mut rig = Rig::at(Vec3::new(-2.0, 0.0, -1.4));
+        start_wall_run(&mut rig);
+        let w = rig.runner.wall_run.unwrap();
+        assert!(w.normal.distance(Vec3::NEG_Z) < 1e-3 && w.dir.distance(Vec3::X) < 1e-3);
+        let start = rig.runner.feet;
+        let mut ticks = 0;
+        while rig.runner.wall_run.is_some() {
+            rig.run(Vec3::X, SPRINT_BIT, 1);
+            ticks += 1;
+            assert!(ticks < 60);
+        }
+        // Ran most of the 2 m face in the air, without dropping much; it keeps
+        // pressing into the wall, so it drifts a little round the far corner.
+        let end = rig.runner.feet;
+        assert!(end.x - start.x > 1.5, "{start:?} -> {end:?}");
+        assert!(
+            end.y > 0.5 && (end.z - start.z).abs() < 0.15,
+            "{start:?} -> {end:?}"
+        );
+        // Releasing sprint ends a wall-run at once.
+        let mut rig = Rig::at(Vec3::new(-2.0, 0.0, -1.4));
+        start_wall_run(&mut rig);
+        rig.run(Vec3::X, 0, 1);
+        assert!(rig.runner.wall_run.is_none());
+    }
+
+    #[test]
+    fn wall_jump_out_of_a_wall_run() {
+        let mut rig = Rig::at(Vec3::new(-2.0, 0.0, -1.4));
+        start_wall_run(&mut rig);
+        rig.run(Vec3::X, SPRINT_BIT | JUMP_BIT, 1);
+        let v = rig.runner.velocity;
+        assert!(rig.runner.wall_run.is_none());
+        assert!(
+            v.z < -4.0 && v.y > 5.0 && v.x > 4.0,
+            "away, up and still along: {v:?}"
+        );
+    }
+
+    #[test]
+    fn wall_jump_off_a_ledge_hang() {
+        let mut rig = Rig::at(Vec3::new(2.3, 0.0, -3.5));
+        jump_to_hang(&mut rig, Vec3::X);
+        rig.run(Vec3::NEG_X, JUMP_BIT, 1);
+        let v = rig.runner.velocity;
+        assert!(rig.runner.hang.is_none() && rig.runner.path.is_none());
+        assert!(v.x < -4.0 && v.y > 5.0, "{v:?}");
+    }
+
+    #[test]
+    fn wall_jump_in_the_air_once_per_wall() {
+        // Jump into the centre block's -Z face, then kick off it.
+        let mut rig = Rig::at(Vec3::new(0.0, 0.0, -2.2));
+        rig.idle(5);
+        rig.run(Vec3::Z, 0, 2);
+        rig.run(Vec3::Z, JUMP_BIT, 1);
+        while rig.runner.wall_ticks == 0 {
+            rig.run(Vec3::Z, 0, 1);
+            assert!(!rig.runner.grounded, "never touched the wall in the air");
+        }
+        rig.run(Vec3::Z, JUMP_BIT, 1);
+        assert!(rig.runner.velocity.z < -4.0 && rig.runner.velocity.y > 5.0);
+        // Steer back into the same wall: a second kick off it does nothing.
+        while rig.runner.wall_ticks == 0 && !rig.runner.grounded {
+            rig.run(Vec3::Z, 0, 1);
+        }
+        if !rig.runner.grounded {
+            let vy = rig.runner.velocity.y;
+            rig.run(Vec3::Z, JUMP_BIT, 1);
+            assert!(
+                rig.runner.velocity.y < vy + 1.0,
+                "no second kick off the same wall"
+            );
+        }
     }
 
     #[test]

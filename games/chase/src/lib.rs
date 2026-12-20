@@ -104,6 +104,25 @@ impl Simulation for ChaseSim {
             c.write_u8(r.coyote);
             c.write_u8(r.jump_buffer);
             c.write_u8(r.regrab);
+            c.write_u8(r.wall_cooldown);
+            c.write_u8(r.wall_ticks);
+            for v in [r.wall_normal, r.last_wall_jump] {
+                c.write_f32(v.x);
+                c.write_f32(v.y);
+                c.write_f32(v.z);
+            }
+            match r.wall_run {
+                None => c.write_u8(0),
+                Some(w) => {
+                    c.write_u8(1);
+                    for v in [w.normal, w.dir] {
+                        c.write_f32(v.x);
+                        c.write_f32(v.y);
+                        c.write_f32(v.z);
+                    }
+                    c.write_u8(w.ticks);
+                }
+            }
             match r.hang {
                 None => c.write_u8(0),
                 Some(h) => {
