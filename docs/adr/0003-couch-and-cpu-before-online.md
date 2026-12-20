@@ -23,7 +23,7 @@ Rollback stays in scope (ADR-0001). Its foundations are already in place: the si
 
    | Milestone | Outcome |
    | --- | --- |
-   | M5 Game loop (couch) | Title and mode select (quick, standard, series), controller assignment, pause, rematch, streaks, near-miss feedback, post-match summary, local profile |
+   | M5 Game loop (couch) | Title and mode select (quick, standard, series), controller assignment, pause, rematch, streaks, near-miss feedback, post-match summary, local profile, runner cam for replays, first-person prototype (added 2026-12-20) |
    | M6 VS CPU | CPU chaser and evader on parkour routes, three difficulties (old M7) |
    | M7 Characters, animation and sound | Old M6 |
    | M8 Solo progression | Time trials with ghosts, daily challenge, CPU circuit, highlights, cosmetic unlocks |
