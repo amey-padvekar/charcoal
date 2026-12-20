@@ -77,6 +77,16 @@ pub struct Tuning {
     pub vault_speed: f32,
     pub vault_rise_speed: f32,
     pub vault_clearance: f32,
+    pub climb_max_height: f32,
+    pub climb_speed: f32,
+    pub climb_rise_speed: f32,
+    pub grab_min_height: f32,
+    pub grab_max_height: f32,
+    pub grab_reach: f32,
+    pub grab_max_rise_speed: f32,
+    pub hang_drop: f32,
+    pub hang_climb_ticks: u8,
+    pub regrab_ticks: u8,
 }
 
 pub const TUNING_VERSION: u32 = 1;
@@ -118,6 +128,14 @@ impl Tuning {
             ("vault_speed", t.vault_speed),
             ("vault_rise_speed", t.vault_rise_speed),
             ("vault_clearance", t.vault_clearance),
+            ("climb_max_height", t.climb_max_height),
+            ("climb_speed", t.climb_speed),
+            ("climb_rise_speed", t.climb_rise_speed),
+            ("grab_min_height", t.grab_min_height),
+            ("grab_max_height", t.grab_max_height),
+            ("grab_reach", t.grab_reach),
+            ("grab_max_rise_speed", t.grab_max_rise_speed),
+            ("hang_drop", t.hang_drop),
         ];
         if let Some((name, _)) = fields.iter().find(|(_, v)| !(v.is_finite() && *v > 0.0)) {
             return Err(TuningError::Invalid(name));
@@ -143,15 +161,27 @@ pub struct Runner {
     pub jump_buffer: u8,
     /// Jump was held last tick (jumps fire on the press, not the hold).
     pub jump_held: bool,
-    /// Vault in progress, if any.
-    pub vault: Option<Vault>,
+    /// Vault or climb in progress, if any.
+    pub path: Option<PathMove>,
+    /// Hanging from a ledge, if so.
+    pub hang: Option<Hang>,
+    /// Ticks before the runner can grab a ledge again after dropping.
+    pub regrab: u8,
 }
 
-/// A vault: the feet follow `from` to `over` (rising to clear the obstacle
-/// top), then `over` to `to` (crossing it), one tick at a time. Collision is
-/// off along the path, which was swept clear before the vault started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    Vault,
+    Climb,
+}
+
+/// A scripted move: the feet follow `from` to `over` (rising to clear the
+/// obstacle top), then `over` to `to` (crossing it or stepping onto it), one
+/// tick at a time. Collision is off along the path, which was swept clear
+/// before the move started.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Vault {
+pub struct PathMove {
+    pub kind: Move,
     pub from: Vec3,
     pub over: Vec3,
     pub to: Vec3,
@@ -160,8 +190,19 @@ pub struct Vault {
     /// Ticks to rise, and in all.
     pub rise_ticks: u8,
     pub ticks: u8,
-    /// Horizontal velocity when the vault ends.
+    /// Velocity when the move ends.
     pub exit: Vec3,
+}
+
+/// Hanging from a ledge: the feet stay put below it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hang {
+    /// Horizontal direction into the wall.
+    pub dir: Vec3,
+    /// Height of the ledge top.
+    pub top: f32,
+    /// Ticks spent hanging.
+    pub ticks: u8,
 }
 
 impl Runner {
@@ -206,10 +247,49 @@ pub fn step(
         r.coyote = r.coyote.saturating_sub(1);
     }
 
-    if r.vault.is_none() && r.grounded {
-        r.vault = plan_vault(r, wish, world, t);
+    r.regrab = r.regrab.saturating_sub(1);
+    if let Some(mut h) = r.hang {
+        r.velocity = Vec3::ZERO;
+        r.grounded = false;
+        r.coyote = 0;
+        h.ticks = h.ticks.saturating_add(1);
+        let push = wish.dot(h.dir);
+        let ledge = Ledge {
+            gap: 0.0,
+            face: CAPSULE.radius,
+            top: h.top,
+        };
+        let climb = r.jump_buffer > 0 || (push > 0.5 && h.ticks >= t.hang_climb_ticks);
+        if push < -0.5 {
+            // Let go and fall.
+            r.hang = None;
+            r.regrab = t.regrab_ticks;
+            return;
+        }
+        if climb && let Some(m) = climb_onto(r.feet, h.dir, &ledge, t, world) {
+            r.jump_buffer = 0;
+            r.hang = None;
+            r.path = Some(m);
+        } else {
+            r.hang = Some(h);
+            return;
+        }
     }
-    if let Some(mut v) = r.vault {
+    if r.path.is_none() && r.grounded {
+        r.path = plan_ground_move(r, wish, world, t);
+    }
+    if r.path.is_none()
+        && !r.grounded
+        && r.regrab == 0
+        && let Some((feet, h)) = try_grab(r, wish, world, t)
+    {
+        r.feet = feet;
+        r.velocity = Vec3::ZERO;
+        r.hang = Some(h);
+        r.jump_buffer = 0;
+        return;
+    }
+    if let Some(mut v) = r.path {
         v.tick += 1;
         let before = r.feet;
         r.feet = if v.tick <= v.rise_ticks {
@@ -224,11 +304,11 @@ pub fn step(
         r.grounded = false;
         r.coyote = 0;
         if v.tick >= v.ticks {
-            // Hand back to the air physics, keeping the run speed.
+            // Hand back to the physics: a vault keeps the run speed.
             r.velocity = v.exit;
-            r.vault = None;
+            r.path = None;
         } else {
-            r.vault = Some(v);
+            r.path = Some(v);
         }
         return;
     }
@@ -348,9 +428,134 @@ fn move_and_slide(feet: &mut Vec3, motion: Vec3, world: &StaticWorld) -> Vec<Vec
     normals
 }
 
-/// A vault over the obstacle ahead, if the runner is running into one that
-/// is low and thin enough and the path over it is clear.
-fn plan_vault(r: &Runner, wish: Vec3, world: &StaticWorld, t: &Tuning) -> Option<Vault> {
+/// The edge of an obstacle in front of the feet.
+struct Ledge {
+    /// Feet travel along `dir` before the capsule touches the face.
+    gap: f32,
+    /// Distance from the feet to the face along `dir`.
+    face: f32,
+    /// Height of the top.
+    top: f32,
+}
+
+/// A wall-like face within `reach` along `dir` whose top is no higher than
+/// `max_height` above the feet and has standable ground.
+fn ledge_ahead(
+    feet: Vec3,
+    dir: Vec3,
+    reach: f32,
+    max_height: f32,
+    world: &StaticWorld,
+) -> Option<Ledge> {
+    let hit = world.sweep_capsule(CAPSULE, feet + Vec3::Y * CENTER, dir * reach)?;
+    if hit.normal.y.abs() > 0.3 || hit.normal.dot(dir) > -0.7 {
+        return None;
+    }
+    let gap = (hit.fraction * reach - SKIN).max(0.0);
+    let face = gap + CAPSULE.radius;
+    let top = top_at(feet, dir, face + 0.05, max_height, world)?;
+    Some(Ledge { gap, face, top })
+}
+
+/// Height of the walkable top at distance `s` along `dir`, probing down from
+/// `max_height` above the feet. `None` if nothing is there, if the probe
+/// starts inside a collider (too tall), or the surface is too steep.
+fn top_at(feet: Vec3, dir: Vec3, s: f32, max_height: f32, world: &StaticWorld) -> Option<f32> {
+    let probe = max_height + 0.05;
+    let p = feet + dir * s + Vec3::Y * probe;
+    let h = world.cast_ray(p, Vec3::NEG_Y, probe + 0.5)?;
+    (h.distance > 1e-4 && h.normal.y > 0.7).then_some(p.y - h.distance)
+}
+
+/// How far the top runs past the face, if it ends within `max_depth`.
+fn ledge_depth(
+    feet: Vec3,
+    dir: Vec3,
+    l: &Ledge,
+    max_depth: f32,
+    world: &StaticWorld,
+) -> Option<f32> {
+    const STEP: f32 = 0.1;
+    let height = l.top - feet.y;
+    let mut s = 0.05 + STEP;
+    while s <= max_depth + STEP {
+        if top_at(feet, dir, l.face + s, height + 0.1, world).is_none_or(|y| y < l.top - 0.15) {
+            return Some(s);
+        }
+        s += STEP;
+    }
+    None
+}
+
+/// A scripted move from `from` through `over` to `to`, if the capsule can
+/// sweep along it without touching anything.
+#[allow(clippy::too_many_arguments)]
+fn path_move(
+    kind: Move,
+    from: Vec3,
+    over: Vec3,
+    to: Vec3,
+    along_speed: f32,
+    rise_speed: f32,
+    exit: Vec3,
+    world: &StaticWorld,
+) -> Option<PathMove> {
+    let lift = Vec3::Y * CENTER;
+    if world
+        .sweep_capsule(CAPSULE, from + lift, over - from)
+        .is_some()
+        || world
+            .sweep_capsule(CAPSULE, over + lift, to - over)
+            .is_some()
+    {
+        return None;
+    }
+    // Each segment takes the longer of its horizontal and vertical times.
+    let ticks_for = |a: Vec3, b: Vec3| {
+        let flat = Vec3::new(b.x - a.x, 0.0, b.z - a.z).length() / (along_speed * DT);
+        let rise = (b.y - a.y).abs() / (rise_speed * DT);
+        libm::ceilf(flat.max(rise)).clamp(1.0, 120.0) as u8
+    };
+    let rise_ticks = ticks_for(from, over);
+    Some(PathMove {
+        kind,
+        from,
+        over,
+        to,
+        tick: 0,
+        rise_ticks,
+        ticks: rise_ticks + ticks_for(over, to),
+        exit,
+    })
+}
+
+/// Climb from the feet onto the top of `l`: up past the edge, then in far
+/// enough to stand. `None` if there is no room or the way is blocked.
+fn climb_onto(
+    feet: Vec3,
+    dir: Vec3,
+    l: &Ledge,
+    t: &Tuning,
+    world: &StaticWorld,
+) -> Option<PathMove> {
+    let up = Vec3::Y * (l.top + t.vault_clearance - feet.y);
+    let over = feet + dir * l.gap + up;
+    let to = feet + dir * (l.face + CAPSULE.radius + 0.1) + up;
+    path_move(
+        Move::Climb,
+        feet,
+        over,
+        to,
+        t.climb_speed,
+        t.climb_rise_speed,
+        Vec3::ZERO,
+        world,
+    )
+}
+
+/// From the ground: vault a low, thin obstacle the runner is running into,
+/// or climb onto one too deep or too tall to vault.
+fn plan_ground_move(r: &Runner, wish: Vec3, world: &StaticWorld, t: &Tuning) -> Option<PathMove> {
     let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z);
     let speed = flat.length();
     if speed < t.vault_min_speed {
@@ -360,73 +565,78 @@ fn plan_vault(r: &Runner, wish: Vec3, world: &StaticWorld, t: &Tuning) -> Option
     if wish.dot(dir) < 0.5 {
         return None;
     }
-    // Something wall-like straight ahead, close enough?
-    let center = r.feet + Vec3::Y * CENTER;
-    let hit = world.sweep_capsule(CAPSULE, center, dir * t.vault_reach)?;
-    if hit.normal.y.abs() > 0.3 || hit.normal.dot(dir) > -0.7 {
+    let max = t.vault_max_height.max(t.climb_max_height);
+    let l = ledge_ahead(r.feet, dir, t.vault_reach, max, world)?;
+    let height = l.top - r.feet.y;
+    if height < t.vault_min_height {
         return None;
     }
-    // Feet travel before the capsule touches the face; the face is a radius further.
-    let gap = (hit.fraction * t.vault_reach - SKIN).max(0.0);
-    let face = gap + CAPSULE.radius;
-
-    // Top height, just past the face. A ray starting inside means too tall.
-    let probe = t.vault_max_height + 0.05;
-    let top_at = |s: f32| -> Option<f32> {
-        let p = r.feet + dir * s + Vec3::Y * probe;
-        let h = world.cast_ray(p, Vec3::NEG_Y, probe + 0.5)?;
-        (h.distance > 1e-4).then_some(p.y - h.distance)
-    };
-    let top = top_at(face + 0.05)?;
-    let height = top - r.feet.y;
-    if !(t.vault_min_height..=t.vault_max_height).contains(&height) {
-        return None;
-    }
-    // Depth: walk along the top until it drops away.
-    const STEP: f32 = 0.1;
-    let mut depth = None;
-    let mut s = 0.05 + STEP;
-    while s <= t.vault_max_depth + STEP {
-        if top_at(face + s).is_none_or(|y| y < top - 0.15) {
-            depth = Some(s);
-            break;
+    if height <= t.vault_max_height
+        && let Some(depth) = ledge_depth(r.feet, dir, &l, t.vault_max_depth, world)
+    {
+        let up = Vec3::Y * (l.top + t.vault_clearance - r.feet.y);
+        let over = r.feet + dir * l.gap + up;
+        let to = r.feet + dir * (l.face + depth + CAPSULE.radius + 0.05) + up;
+        if let Some(m) = path_move(
+            Move::Vault,
+            r.feet,
+            over,
+            to,
+            speed.max(t.vault_speed),
+            t.vault_rise_speed,
+            dir * speed,
+            world,
+        ) {
+            return Some(m);
         }
-        s += STEP;
     }
-    let depth = depth?;
+    if height <= t.climb_max_height {
+        return climb_onto(r.feet, dir, &l, t, world);
+    }
+    None
+}
 
-    let up = Vec3::Y * (top + t.vault_clearance - r.feet.y);
-    let over = r.feet + dir * gap + up;
-    let to = r.feet + dir * (face + depth + CAPSULE.radius + 0.05) + up;
-    // The whole path must be clear before committing to it.
+/// In the air: grab a ledge the runner is pushing toward, if its top is at
+/// hand height and there is room to climb onto it.
+fn try_grab(r: &Runner, wish: Vec3, world: &StaticWorld, t: &Tuning) -> Option<(Vec3, Hang)> {
+    if r.velocity.y > t.grab_max_rise_speed || wish.length_squared() < 0.25 {
+        return None;
+    }
+    let dir = wish.normalize();
+    let l = ledge_ahead(r.feet, dir, t.grab_reach, t.grab_max_height, world)?;
+    let height = l.top - r.feet.y;
+    if height < t.grab_min_height {
+        return None;
+    }
+    // Hang against the face with the top at hand height.
+    let hang = r.feet + dir * l.gap + Vec3::Y * (l.top - t.hang_drop - r.feet.y);
     let lift = Vec3::Y * CENTER;
     if world
-        .sweep_capsule(CAPSULE, r.feet + lift, over - r.feet)
+        .sweep_capsule(CAPSULE, r.feet + lift, hang - r.feet)
         .is_some()
-        || world
-            .sweep_capsule(CAPSULE, over + lift, to - over)
-            .is_some()
     {
         return None;
     }
-    // Each segment takes the longer of its horizontal and vertical times.
-    let along = speed.max(t.vault_speed) * DT;
-    let climb = t.vault_rise_speed * DT;
-    let ticks_for = |a: Vec3, b: Vec3| {
-        let flat = Vec3::new(b.x - a.x, 0.0, b.z - a.z).length() / along;
-        let rise = (b.y - a.y).abs() / climb;
-        libm::ceilf(flat.max(rise)).clamp(1.0, 120.0) as u8
-    };
-    let rise_ticks = ticks_for(r.feet, over);
-    Some(Vault {
-        from: r.feet,
-        over,
-        to,
-        tick: 0,
-        rise_ticks,
-        ticks: rise_ticks + ticks_for(over, to),
-        exit: dir * speed,
-    })
+    // Only grab what can be climbed.
+    climb_onto(
+        hang,
+        dir,
+        &Ledge {
+            gap: 0.0,
+            face: CAPSULE.radius,
+            top: l.top,
+        },
+        t,
+        world,
+    )?;
+    Some((
+        hang,
+        Hang {
+            dir,
+            top: l.top,
+            ticks: 0,
+        },
+    ))
 }
 
 fn move_toward(from: Vec3, to: Vec3, max_step: f32) -> Vec3 {
@@ -650,7 +860,7 @@ mod tests {
         let mut vaulted = false;
         for _ in 0..80 {
             rig.run(Vec3::X, 0, 1);
-            vaulted |= rig.runner.vault.is_some() && rig.runner.feet.y > 1.2;
+            vaulted |= rig.runner.path.is_some() && rig.runner.feet.y > 1.2;
         }
         assert!(vaulted, "went over the top");
         assert!(rig.runner.feet.x > -1.0, "{:?}", rig.runner.feet);
@@ -667,13 +877,26 @@ mod tests {
     }
 
     #[test]
-    fn no_vault_over_deep_tall_or_without_a_run_up() {
-        // Along the low box's long side (1.5 m deep): too deep, it stops.
+    fn no_vault_over_deep_or_tall_or_without_a_run_up() {
+        // Along the low box's long side (1.5 m deep): too deep to vault, so it climbs on.
         let mut rig = Rig::at(Vec3::new(-5.0, 0.0, 1.5));
         rig.idle(5);
-        rig.run(Vec3::X, 0, 60);
-        assert!((rig.runner.feet.x - (-3.75 - CAPSULE.radius)).abs() < 0.03);
-        assert!(rig.runner.feet.y.abs() < 0.02);
+        let mut kinds = Vec::new();
+        for _ in 0..25 {
+            rig.run(Vec3::X, 0, 1);
+            if let Some(m) = rig.runner.path
+                && m.tick == 1
+            {
+                kinds.push(m.kind);
+            }
+        }
+        assert_eq!(kinds, [Move::Climb]);
+        rig.idle(20);
+        assert!(
+            (rig.runner.feet.y - 1.0).abs() < 0.03,
+            "{:?}",
+            rig.runner.feet
+        );
         // The 3 m centre block: too tall.
         let mut rig = Rig::at(Vec3::new(0.0, 0.0, -3.0));
         rig.run(Vec3::Z, 0, 60);
@@ -683,6 +906,79 @@ mod tests {
         rig.idle(5);
         rig.run(Vec3::X, 0, 30);
         assert!(rig.runner.feet.x < -1.9, "{:?}", rig.runner.feet);
+    }
+
+    #[test]
+    fn climbs_onto_the_block_too_deep_to_vault() {
+        // 1.5 m block: x -4.5..-2.5, z -3.5..-1.5 (2 m deep).
+        let mut rig = Rig::at(Vec3::new(-5.5, 0.0, -2.5));
+        rig.idle(5);
+        let mut climbed = false;
+        for _ in 0..60 {
+            rig.run(Vec3::X, 0, 1);
+            climbed |= rig.runner.path.is_some_and(|m| m.kind == Move::Climb);
+        }
+        rig.idle(20);
+        assert!(climbed);
+        assert!(rig.runner.grounded && (rig.runner.feet.y - 1.5).abs() < 0.03);
+    }
+
+    /// Run at a wall along `dir`, jump, and keep pushing until hanging.
+    fn jump_to_hang(rig: &mut Rig, dir: Vec3) {
+        rig.idle(5);
+        rig.run(dir, 0, 4);
+        rig.run(dir, JUMP_BIT, 1);
+        for _ in 0..60 {
+            rig.run(dir, 0, 1);
+            if rig.runner.hang.is_some() {
+                return;
+            }
+        }
+        panic!("never grabbed the ledge; at {:?}", rig.runner.feet);
+    }
+
+    #[test]
+    fn grabs_a_ledge_hangs_and_climbs_up() {
+        // Pillar: x 3.5..4.5, z -4..-3, 2.5 m tall: too tall to vault or climb from the ground.
+        let mut rig = Rig::at(Vec3::new(2.3, 0.0, -3.5));
+        jump_to_hang(&mut rig, Vec3::X);
+        let hang = rig.runner.feet;
+        assert!((hang.y - (2.5 - 1.9)).abs() < 1e-3, "{hang:?}");
+        // Hanging holds still with no input.
+        rig.idle(30);
+        assert_eq!(rig.runner.feet, hang);
+        assert!(rig.runner.hang.is_some());
+        // Pushing toward the wall climbs onto the top.
+        rig.run(Vec3::X, 0, 1);
+        assert!(rig.runner.path.is_some_and(|m| m.kind == Move::Climb));
+        rig.idle(60);
+        assert!(rig.runner.grounded && (rig.runner.feet.y - 2.5).abs() < 0.03);
+        assert!(rig.runner.feet.x > 3.6, "{:?}", rig.runner.feet);
+    }
+
+    #[test]
+    fn jump_climbs_and_pushing_away_drops() {
+        let mut rig = Rig::at(Vec3::new(2.3, 0.0, -3.5));
+        jump_to_hang(&mut rig, Vec3::X);
+        rig.run(Vec3::ZERO, JUMP_BIT, 1);
+        assert!(rig.runner.path.is_some(), "jump climbs at once");
+
+        let mut rig = Rig::at(Vec3::new(2.3, 0.0, -3.5));
+        jump_to_hang(&mut rig, Vec3::X);
+        rig.run(Vec3::NEG_X, 0, 1);
+        assert!(rig.runner.hang.is_none() && rig.runner.regrab > 0);
+        rig.idle(60);
+        assert!(rig.runner.grounded && rig.runner.feet.y.abs() < 0.02);
+    }
+
+    #[test]
+    fn climbs_the_centre_block_from_a_jump() {
+        // 3 m block: the jump peak brings its top within reach.
+        let mut rig = Rig::at(Vec3::new(0.0, 0.0, -2.5));
+        jump_to_hang(&mut rig, Vec3::Z);
+        rig.run(Vec3::Z, 0, 12);
+        rig.idle(60);
+        assert!(rig.runner.grounded && (rig.runner.feet.y - 3.0).abs() < 0.03);
     }
 
     #[test]
