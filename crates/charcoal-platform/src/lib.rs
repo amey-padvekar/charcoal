@@ -1,4 +1,4 @@
-//! Charcoal platform layer: one window, the event loop and keyboard state.
+//! Charcoal platform layer: one window, the event loop, keyboard and gamepad state.
 //!
 //! winit types stay inside this crate (AGENTS.md §3). Other crates get a
 //! [`Window`] that implements the `raw-window-handle` traits, so the
@@ -99,6 +99,9 @@ impl Key {
     }
 }
 
+mod gamepad;
+pub use gamepad::{Button, Gamepad};
+
 /// Which tracked keys are held right now.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Keyboard {
@@ -132,8 +135,9 @@ pub trait App {
     fn start(&mut self, window: Window) -> Result<(), Box<dyn Error>>;
     /// Drawable size changed, in physical pixels. May be 0 when minimized.
     fn resized(&mut self, width: u32, height: u32);
-    /// Called once per displayed frame.
-    fn frame(&mut self, keys: &Keyboard) -> Flow;
+    /// Called once per displayed frame, with the keys held and each
+    /// connected gamepad, in the order they connected.
+    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad]) -> Flow;
 }
 
 /// Opens the window and runs `app` until it exits or the window closes.
@@ -145,6 +149,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Box<dyn Error>> {
         app,
         window: None,
         keys: Keyboard::default(),
+        pads: gamepad::Pads::new(),
         error: None,
     };
     event_loop.run_app(&mut runner)?;
@@ -160,6 +165,7 @@ struct Runner<A> {
     app: A,
     window: Option<Window>,
     keys: Keyboard,
+    pads: gamepad::Pads,
     error: Option<Box<dyn Error>>,
 }
 
@@ -208,8 +214,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     self.keys.set(key, state == ElementState::Pressed);
                 }
             }
-            WindowEvent::RedrawRequested if self.app.frame(&self.keys) == Flow::Exit => {
-                event_loop.exit();
+            WindowEvent::RedrawRequested => {
+                self.pads.poll();
+                if self.app.frame(&self.keys, &self.pads.now) == Flow::Exit {
+                    event_loop.exit();
+                }
             }
             _ => {}
         }

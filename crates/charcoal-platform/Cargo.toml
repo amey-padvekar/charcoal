@@ -1,6 +1,6 @@
 [package]
 name = "charcoal-platform"
-description = "Charcoal platform layer: window, event loop and keyboard state, over winit."
+description = "Charcoal platform layer: window, event loop, keyboard and gamepads, over winit and gilrs."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 raw-window-handle = "0.6.2"
+# Gamepads: winit 0.30 has none. Windows.Gaming.Input on Windows, IOKit on macOS.
+gilrs = "0.11.2"
 tracing = "0.1.45"
 winit = "0.30"
 

@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use charcoal_core::{FixedClock, InputFrame, Simulation};
 use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
-use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
+use charcoal_platform::{App, Button, Flow, Gamepad, Key, Keyboard, Window, WindowConfig};
 use charcoal_renderer::{Instance, Line, Look, MeshId, Renderer, Scene, Sun};
 use chase::arena::{Arena, GREYBOX, TRAINING};
 use chase::mannequin;
@@ -65,6 +65,40 @@ const PLAYER_2: Layout = Layout {
     jump: Key::Enter,
     view: None,
 };
+
+/// Gamepad controls: left stick or d-pad moves, South (A / Cross) jumps,
+/// either trigger sprints, the shoulder buttons orbit the camera.
+fn sample_pad(p: &Gamepad) -> InputFrame {
+    let bit = |b: Button, bit: u16| if p.is_down(b) { bit } else { 0 };
+    let dpad =
+        |neg: Button, pos: Button| f32::from(i8::from(p.is_down(pos)) - i8::from(p.is_down(neg)));
+    let [mut x, mut y] = p.stick;
+    if x == 0.0 && y == 0.0 {
+        x = dpad(Button::DPadLeft, Button::DPadRight);
+        y = dpad(Button::DPadDown, Button::DPadUp);
+    }
+    let axis = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
+    InputFrame {
+        buttons: bit(Button::South, JUMP_BIT)
+            | bit(Button::LeftTrigger, SPRINT_BIT)
+            | bit(Button::RightTrigger, SPRINT_BIT)
+            | bit(Button::LeftShoulder, VIEW_LEFT_BIT)
+            | bit(Button::RightShoulder, VIEW_RIGHT_BIT),
+        move_x: axis(x),
+        move_y: axis(y),
+    }
+}
+
+/// One player on a keyboard layout and a gamepad at once: buttons from
+/// either, and the stronger of the two moves.
+fn merge(a: InputFrame, b: InputFrame) -> InputFrame {
+    let len = |f: &InputFrame| i32::from(f.move_x).pow(2) + i32::from(f.move_y).pow(2);
+    let moves = if len(&b) > len(&a) { b } else { a };
+    InputFrame {
+        buttons: a.buttons | b.buttons,
+        ..moves
+    }
+}
 
 fn sample(keys: &Keyboard, l: &Layout) -> InputFrame {
     let axis = |neg: Key, pos: Key| (keys.is_down(pos) as i8 - keys.is_down(neg) as i8) * 127;
@@ -182,7 +216,7 @@ impl App for Game {
         }
     }
 
-    fn frame(&mut self, keys: &Keyboard) -> Flow {
+    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad]) -> Flow {
         if keys.is_down(Key::Escape) {
             return Flow::Exit;
         }
@@ -218,7 +252,13 @@ impl App for Game {
         }
 
         // Input is sampled per tick, not per frame (ADR-0001 D6).
-        let inputs = [sample(keys, &PLAYER_1), sample(keys, &PLAYER_2)];
+        // The first gamepad joins player 2 (who has the smaller keyboard
+        // cluster), a second one player 1.
+        let pad = |i: usize| pads.get(i).map_or(InputFrame::default(), sample_pad);
+        let inputs = [
+            merge(sample(keys, &PLAYER_1), pad(1)),
+            merge(sample(keys, &PLAYER_2), pad(0)),
+        ];
         for _ in 0..ticks {
             self.prev = self.sim.state.clone();
             self.sim.step(&inputs);
@@ -419,4 +459,45 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
         game,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gamepad_maps_to_input() {
+        let f = sample_pad(&Gamepad::new(
+            [1.0, -0.5],
+            &[Button::South, Button::RightTrigger],
+        ));
+        assert_eq!((f.move_x, f.move_y), (127, -64));
+        assert_eq!(f.buttons, JUMP_BIT | SPRINT_BIT);
+        // The d-pad moves when the stick is centred; shoulders orbit.
+        let f = sample_pad(&Gamepad::new(
+            [0.0; 2],
+            &[Button::DPadUp, Button::LeftShoulder],
+        ));
+        assert_eq!((f.move_x, f.move_y, f.buttons), (0, 127, VIEW_LEFT_BIT));
+    }
+
+    #[test]
+    fn keyboard_and_pad_merge() {
+        let keys = InputFrame {
+            buttons: SPRINT_BIT,
+            move_x: 127,
+            move_y: 0,
+        };
+        let pad = InputFrame {
+            buttons: JUMP_BIT,
+            move_x: 0,
+            move_y: -40,
+        };
+        let m = merge(keys, pad);
+        assert_eq!(
+            (m.buttons, m.move_x, m.move_y),
+            (SPRINT_BIT | JUMP_BIT, 127, 0)
+        );
+        assert_eq!(merge(InputFrame::default(), pad).move_y, -40);
+    }
 }
