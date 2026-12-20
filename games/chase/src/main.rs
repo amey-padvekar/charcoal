@@ -19,7 +19,7 @@ use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
 use charcoal_renderer::{Instance, Line, Look, MeshId, Renderer, Scene, Sun};
-use chase::arena::{Arena, GREYBOX};
+use chase::arena::{Arena, GREYBOX, TRAINING};
 use chase::runner::{
     JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, view_yaw,
 };
@@ -301,7 +301,12 @@ impl App for Game {
 
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
-    let arena = Arena::from_ron(GREYBOX)?;
+    // `CHARCOAL_ARENA=training` loads the M3 training course.
+    let text = match std::env::var("CHARCOAL_ARENA").as_deref() {
+        Ok("training") => TRAINING,
+        _ => GREYBOX,
+    };
+    let arena = Arena::from_ron(text)?;
     let world = arena.world()?;
     let sim = ChaseSim::new(&arena, Tuning::from_ron(TUNING)?, SEED)?;
     let game = Game {

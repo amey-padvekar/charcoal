@@ -14,6 +14,8 @@ pub const FLOOR_DEPTH: f32 = 0.5;
 
 /// The arena the game ships with today.
 pub const GREYBOX: &str = include_str!("../assets/arenas/greybox.ron");
+/// The M3 training course: one station per parkour move.
+pub const TRAINING: &str = include_str!("../assets/arenas/training.ron");
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub enum Shape {
@@ -164,16 +166,18 @@ mod tests {
 
     #[test]
     fn spawns_stand_on_open_floor() {
-        let arena = greybox();
-        let world = arena.world().unwrap();
-        for s in &arena.spawns {
-            let hit = world
-                .cast_ray(Vec3::new(s[0], 10.0, s[2]), Vec3::NEG_Y, 20.0)
-                .unwrap();
-            assert!(
-                (10.0 - hit.distance).abs() < 1e-4,
-                "spawn {s:?} is not on the floor"
-            );
+        for text in [GREYBOX, TRAINING] {
+            let arena = Arena::from_ron(text).unwrap();
+            let world = arena.world().unwrap();
+            for s in &arena.spawns {
+                let hit = world
+                    .cast_ray(Vec3::new(s[0], 10.0, s[2]), Vec3::NEG_Y, 20.0)
+                    .unwrap();
+                assert!(
+                    (10.0 - hit.distance).abs() < 1e-4,
+                    "spawn {s:?} is not on the floor"
+                );
+            }
         }
     }
 
