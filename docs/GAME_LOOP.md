@@ -4,18 +4,18 @@ How the chase-tag game keeps players coming back. Scope and decisions come from 
 
 ## Players and sessions
 
-| Who | Quick session (3-5 min) | Long session (30 min or more) |
+| Who | Quick session (up to about 6 min) | Long session (30 min or more) |
 | --- | --- | --- |
 | Two people on one couch | Quick match, then instant rematch | Series (best of 3 or 5), head-to-head record kept between sessions |
 | One player against the CPU | Quick match against a chosen CPU | CPU circuit, time trials and the daily challenge |
 
 Match formats, all on the existing rules:
 
-- **Quick match:** 6 chases, about 3 minutes.
-- **Standard match:** 16 chases (the spec's default), about 7 minutes.
+- **Quick match:** 6 chases, up to about 6 minutes (less when tags end chases early).
+- **Standard match:** 16 chases (the spec's default), up to about 16 minutes.
 - **Series:** best of 3 or 5 matches, with a running series score between them.
 
-## Loop 1: the chase (20 s)
+## Loop 1: the chase (60 s)
 
 The core is reading the opponent, committing to a route, and the near miss. Make it readable and quick to restart:
 
@@ -24,7 +24,7 @@ The core is reading the opponent, committing to a route, and the near miss. Make
 - **Each move has a payoff and a risk:** wall-run into kick, vault chains and corner cuts are faster, but they commit the runner. Tuning keeps that true.
 - **Fast reset:** 2 s at the spawns, then go. No dead time.
 
-## Loop 2: the match (3-7 min)
+## Loop 2: the match (up to 6-16 min)
 
 The rules already give an arc: the winner stays evader, so survivals build momentum, and a tie goes to sudden death. Show it:
 

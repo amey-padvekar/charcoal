@@ -24,7 +24,7 @@ impl Rules {
     /// 16 chases of 20 s, 2 s to get ready, at 60 ticks a second.
     pub const MATCH: Rules = Rules {
         chases: 16,
-        chase_ticks: 20 * 60,
+        chase_ticks: 60 * 60,
         ready_ticks: 2 * 60,
     };
 }

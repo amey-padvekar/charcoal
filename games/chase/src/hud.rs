@@ -148,7 +148,7 @@ mod tests {
         s.game.played = 5;
         s.game.phase = Phase::Chase(6 * 60);
         let h = all(&hud(s, Some(&Rules::MATCH), 160, COLORS));
-        for want in ["P1  3", "2  P2", "0:14.0", "P2 CHASES P1", "CHASE 6/16"] {
+        for want in ["P1  3", "2  P2", "0:54.0", "P2 CHASES P1", "CHASE 6/16"] {
             assert!(h.contains(want), "{want:?} missing from {h}");
         }
         assert!(!h.contains("READY"));

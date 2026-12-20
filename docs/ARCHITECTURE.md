@@ -53,8 +53,8 @@ Charcoal exists to ship one game first: a 3D parkour chase-tag game in the style
 
 **Format**
 
-- A chase lasts 20 seconds: one chaser against one evader.
-- The evader scores 1 point by surviving the full 20 seconds. The winner of a chase stays on as evader.
+- A chase lasts 60 seconds: one chaser against one evader. (Changed from 20 seconds on 2026-12-20 at the project owner's request.)
+- The evader scores 1 point by surviving the full 60 seconds. The winner of a chase stays on as evader.
 - A tag counts only when made with a hand. Leaving the arena loses the chase.
 - A match is a fixed number of chases (default 16). Teams have up to 5 players. Only 2 players are on the arena at a time.
 - A tie goes to sudden death: each team evades once, and the longer evasion wins.
@@ -1007,7 +1007,7 @@ Accept: a 12 x 12 m arena renders at 60 FPS; the collider overlay matches the me
 **M3 Parkour controller.** Custom kinematic controller on Rapier shape casts: run, sprint, sharp turn, jump with coyote time and input buffering, vault, climb-up, ledge hang, wall-run, wall-jump, fall and land. Camera-relative input. Height cues: drop shadow, height ring, outline. All tuning values in RON with hot reload. Movement runs inside the deterministic tick.
 Accept: a greybox capsule completes a training course of every move; replay checksums still match; a blind playtest rates control "responsive".
 
-**M4 Chase rules (test harness).** Two players on one machine (keyboard plus gamepad), only for development. Hand tag volumes (placeholder sockets until M6). 20 s chase timer, role swap, scoring, out of bounds, 16-chase match, sudden death. HUD: timer, score, roles.
+**M4 Chase rules (test harness).** Two players on one machine (keyboard plus gamepad), only for development. Hand tag volumes (placeholder sockets until M6). 60 s chase timer, role swap, scoring, out of bounds, 16-chase match, sudden death. HUD: timer, score, roles.
 Accept: a full match, including sudden death, plays start to finish with correct scores.
 
 **M5 Online rollback.** GGRS-style rollback session over the M1 tick. State snapshot and restore. Input delay setting. Visual smoothing after corrections. Desync detection with checksums. Lobby, join by code, relay fallback. Network simulator for latency, jitter and loss.
