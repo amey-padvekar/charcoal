@@ -8,6 +8,7 @@
 
 pub mod arena;
 pub mod mannequin;
+pub mod rules;
 pub mod runner;
 pub mod tag;
 pub mod view;
@@ -17,6 +18,7 @@ use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
 
 use arena::{Arena, ArenaError};
+use rules::{End, Match, Phase, Rules};
 use runner::{Runner, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, VIEWS};
 
 /// Everything a rollback would snapshot.
@@ -30,12 +32,12 @@ pub struct SimState {
     pub view: u8,
     /// Each player's view buttons held last tick (turns fire on the press).
     pub view_held: [u16; 2],
-    /// Which runner chases (0 or 1); the other evades.
-    pub chaser: u8,
+    /// Roles, timer and score. In practice only `game.chaser` is used.
+    pub game: Match,
     /// Each runner's hand tips last tick, the start of this tick's hand sweep.
     pub hands: [[Vec3; 2]; 2],
-    /// Set on the tick the chaser's hand touches the evader; chase rules
-    /// (next M4 step) clear it when they act on it.
+    /// Set on the tick the chaser's hand touches the evader. In a match the
+    /// tag ends the chase and the reset clears it; in practice it stays set.
     pub tagged: bool,
 }
 
@@ -44,6 +46,10 @@ pub struct ChaseSim {
     world: StaticWorld,
     tuning: Tuning,
     bounds_half: f32,
+    spawns: [Vec3; 2],
+    /// Match rules, or `None` for practice: no timer or score, and the
+    /// arena bounds are invisible walls instead of a lost chase.
+    rules: Option<Rules>,
 }
 
 impl ChaseSim {
@@ -58,10 +64,11 @@ impl ChaseSim {
         self.tuning = tuning;
     }
 
-    /// Runners start on the arena's first two spawns; runner 0 chases.
+    /// Practice: runners start on the arena's first two spawns, runner 0
+    /// chases, and nothing ends.
     pub fn new(arena: &Arena, tuning: Tuning, seed: u64) -> Result<Self, ArenaError> {
-        let spawn = |i: usize| Runner::at(Vec3::from(arena.spawns[i]));
-        let runners = [spawn(0), spawn(1)];
+        let spawns = [0, 1].map(|i| Vec3::from(arena.spawns[i]));
+        let runners = spawns.map(Runner::at);
         Ok(Self {
             state: SimState {
                 tick: 0,
@@ -70,13 +77,41 @@ impl ChaseSim {
                 runners,
                 view: arena.view,
                 view_held: [0; 2],
-                chaser: 0,
+                game: Match::new(0, &Rules::MATCH),
                 tagged: false,
             },
             world: arena.world()?,
             tuning,
             bounds_half: arena.bounds_half,
+            spawns,
+            rules: None,
         })
+    }
+
+    /// A match under `rules`. A coin toss from the sim's RNG picks the
+    /// first chaser; the chaser always starts on the first spawn.
+    pub fn new_match(
+        arena: &Arena,
+        tuning: Tuning,
+        seed: u64,
+        rules: Rules,
+    ) -> Result<Self, ArenaError> {
+        let mut sim = Self::new(arena, tuning, seed)?;
+        let chaser = (sim.state.rng.next_u32() & 1) as u8;
+        sim.state.game = Match::new(chaser, &rules);
+        sim.rules = Some(rules);
+        sim.reset_runners();
+        Ok(sim)
+    }
+
+    /// Puts the chaser on the first spawn and the evader on the second, at rest.
+    fn reset_runners(&mut self) {
+        let s = &mut self.state;
+        let chaser = usize::from(s.game.chaser);
+        s.runners[chaser] = Runner::at(self.spawns[0]);
+        s.runners[1 - chaser] = Runner::at(self.spawns[1]);
+        s.hands = s.runners.map(|r| tag::hands(&r, &self.tuning));
+        s.tagged = false;
     }
 }
 
@@ -95,28 +130,47 @@ impl Simulation for ChaseSim {
             }
             *held = down;
         }
+        // In a match, runners stand frozen while waiting and once it is over.
+        let frozen = self.rules.is_some() && !matches!(s.game.phase, Phase::Chase(_));
+        let walls = self.rules.is_none().then_some(self.bounds_half);
         for (r, input) in s.runners.iter_mut().zip(inputs) {
+            if frozen {
+                break;
+            }
             let before = r.feet;
-            runner::step(
-                r,
-                input,
-                s.view,
-                &self.world,
-                &self.tuning,
-                self.bounds_half,
-            );
+            runner::step(r, input, s.view, &self.world, &self.tuning, walls);
             let moved = Vec3::new(r.feet.x - before.x, 0.0, r.feet.z - before.z).length();
             let speed = Vec3::new(r.velocity.x, 0.0, r.velocity.z).length();
             r.phase = (r.phase + moved / mannequin::stride(speed, &self.tuning)).fract();
         }
         // Hand tags: the chaser's hands, swept from last tick, against the evader's body.
         let now = s.runners.map(|r| tag::hands(&r, &self.tuning));
-        let (chaser, evader) = (usize::from(s.chaser), usize::from(1 - s.chaser));
+        let (chaser, evader) = (usize::from(s.game.chaser), usize::from(s.game.evader()));
         let feet = s.runners[evader].feet;
         if (0..2).any(|h| tag::touches(s.hands[chaser][h], now[chaser][h], feet)) {
             s.tagged = true;
         }
         s.hands = now;
+
+        if let Some(rules) = self.rules {
+            let g = &mut s.game;
+            let out = |i: usize| {
+                let f = s.runners[i].feet;
+                f.x.abs() > self.bounds_half || f.z.abs() > self.bounds_half
+            };
+            if matches!(g.phase, Phase::Chase(_)) && s.tagged {
+                g.end(End::Tagged, &rules);
+            } else if matches!(g.phase, Phase::Chase(_)) && out(evader) {
+                g.end(End::EvaderOut, &rules);
+            } else if matches!(g.phase, Phase::Chase(_)) && out(chaser) {
+                g.end(End::ChaserOut, &rules);
+            } else {
+                g.tick(&rules);
+            }
+            if g.phase == Phase::Ready(rules.ready_ticks) {
+                self.reset_runners();
+            }
+        }
         self.state.tick += 1;
     }
 
@@ -189,7 +243,24 @@ impl Simulation for ChaseSim {
                 }
             }
         }
-        c.write_u8(s.chaser);
+        let g = &s.game;
+        let (phase, ticks) = match g.phase {
+            Phase::Ready(t) => (0, t),
+            Phase::Chase(t) => (1, t),
+            Phase::Over { winner } => (2, u16::from(winner)),
+        };
+        c.write_u8(phase);
+        c.write_u32(u32::from(ticks));
+        c.write_u8(g.chaser);
+        c.write_u8(g.played);
+        c.write_u8(g.score[0]);
+        c.write_u8(g.score[1]);
+        let sd = g.sudden_death.map_or([u32::MAX; 2], |sd| {
+            sd.map(|e| e.map_or(u32::MAX - 1, u32::from))
+        });
+        c.write_u32(sd[0]);
+        c.write_u32(sd[1]);
+        c.write_u8(g.last.map_or(0, |e| e as u8 + 1));
         c.write_u8(u8::from(s.tagged));
         for v in s.hands.iter().flatten() {
             c.write_f32(v.x);
@@ -236,7 +307,7 @@ mod tests {
     #[test]
     fn chaser_running_into_the_evader_tags_it() {
         let mut sim = sim_at([-4.5, -4.5], [-2.0, -4.5]);
-        assert_eq!(sim.state.chaser, 0);
+        assert_eq!(sim.state.game.chaser, 0);
         let mut ticks = 0;
         while !sim.state.tagged {
             sim.step(&[toward(Vec3::X), InputFrame::default()]);

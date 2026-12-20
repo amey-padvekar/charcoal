@@ -24,6 +24,7 @@ use charcoal_platform::{App, Flow, Key, Keyboard, Window, WindowConfig};
 use charcoal_renderer::{Instance, Line, Look, MeshId, Renderer, Scene, Sun};
 use chase::arena::{Arena, GREYBOX, TRAINING};
 use chase::mannequin;
+use chase::rules::{Match, Phase, Rules};
 use chase::runner::{
     JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, view_yaw,
 };
@@ -224,6 +225,7 @@ impl App for Game {
             if self.sim.state.tagged && !self.prev.tagged {
                 tracing::info!(tick = self.sim.state.tick, "tag");
             }
+            log_match(&self.prev.game, &self.sim.state.game);
         }
 
         let (Some(renderer), Some((bone_meshes, ring_mesh))) = (&mut self.renderer, &self.meshes)
@@ -307,7 +309,7 @@ impl App for Game {
         let mut lines = Vec::new();
         if self.show_colliders {
             lines.extend_from_slice(&self.collider_lines);
-            let chaser = usize::from(self.sim.state.chaser);
+            let chaser = usize::from(self.sim.state.game.chaser);
             for h in self.sim.state.hands[chaser] {
                 lines.extend(view::cross(h, chase::tag::HAND_RADIUS, TAG_COLOR));
             }
@@ -336,16 +338,50 @@ impl App for Game {
     }
 }
 
+/// Logs chase starts and ends, and the result; the HUD comes later.
+fn log_match(before: &Match, now: &Match) {
+    let runner = |i: u8| if i == 0 { "P1" } else { "P2" };
+    if now.played != before.played {
+        let sd = if now.sudden_death.is_some() || before.sudden_death.is_some() {
+            " (sudden death)"
+        } else {
+            ""
+        };
+        tracing::info!(
+            "chase {} ended{sd}: {:?}; score P1 {} - P2 {}",
+            now.played,
+            now.last.unwrap(),
+            now.score[0],
+            now.score[1]
+        );
+    }
+    if matches!(now.phase, Phase::Chase(0)) && !matches!(before.phase, Phase::Chase(_)) {
+        tracing::info!(
+            "chase {}: {} chases {}",
+            now.played + 1,
+            runner(now.chaser),
+            runner(now.evader())
+        );
+    }
+    if let (Phase::Over { winner }, false) = (now.phase, matches!(before.phase, Phase::Over { .. }))
+    {
+        tracing::info!("match over: {} wins", runner(winner));
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
-    // `CHARCOAL_ARENA=training` loads the M3 training course.
-    let text = match std::env::var("CHARCOAL_ARENA").as_deref() {
-        Ok("training") => TRAINING,
-        _ => GREYBOX,
-    };
-    let arena = Arena::from_ron(text)?;
+    // `CHARCOAL_ARENA=training` loads the M3 training course, in practice
+    // (no timer, score or out of bounds); the greybox plays a match.
+    let training = std::env::var("CHARCOAL_ARENA").is_ok_and(|v| v == "training");
+    let arena = Arena::from_ron(if training { TRAINING } else { GREYBOX })?;
     let world = arena.world()?;
-    let sim = ChaseSim::new(&arena, Tuning::from_ron(TUNING)?, SEED)?;
+    let tuning = Tuning::from_ron(TUNING)?;
+    let sim = if training {
+        ChaseSim::new(&arena, tuning, SEED)?
+    } else {
+        ChaseSim::new_match(&arena, tuning, SEED, Rules::MATCH)?
+    };
     // shortcut: watches the source tree's file, so hot reload works only from
     // a checkout (cargo run); a packaged build keeps the embedded tuning.
     let tuning_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/tuning.ron");

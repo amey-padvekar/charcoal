@@ -270,7 +270,7 @@ pub fn step(
     view: u8,
     world: &StaticWorld,
     t: &Tuning,
-    bounds_half: f32,
+    walls: Option<f32>,
 ) {
     let wish = wish_direction(input, view);
     let jump_down = input.pressed(JUMP_BIT);
@@ -490,15 +490,18 @@ pub fn step(
         }
     }
 
-    // shortcut: bounds are invisible walls; M4 turns leaving them into a lost chase.
-    let edge = bounds_half - CAPSULE.radius;
-    if r.feet.x.abs() > edge {
-        r.feet.x = r.feet.x.clamp(-edge, edge);
-        r.velocity.x = 0.0;
-    }
-    if r.feet.z.abs() > edge {
-        r.feet.z = r.feet.z.clamp(-edge, edge);
-        r.velocity.z = 0.0;
+    // Practice keeps runners inside the bounds with invisible walls; in a
+    // match there are none, and leaving loses the chase.
+    if let Some(half) = walls {
+        let edge = half - CAPSULE.radius;
+        if r.feet.x.abs() > edge {
+            r.feet.x = r.feet.x.clamp(-edge, edge);
+            r.velocity.x = 0.0;
+        }
+        if r.feet.z.abs() > edge {
+            r.feet.z = r.feet.z.clamp(-edge, edge);
+            r.velocity.z = 0.0;
+        }
     }
 
     if r.velocity.x * r.velocity.x + r.velocity.z * r.velocity.z > 0.01 {
@@ -850,7 +853,14 @@ mod tests {
                 move_y: (toward.dot(away) * 127.0) as i8,
             };
             for _ in 0..ticks {
-                step(&mut self.runner, &input, 0, &self.world, &self.tuning, 6.0);
+                step(
+                    &mut self.runner,
+                    &input,
+                    0,
+                    &self.world,
+                    &self.tuning,
+                    Some(6.0),
+                );
                 let center = self.runner.feet + Vec3::Y * CENTER;
                 assert!(
                     self.world
