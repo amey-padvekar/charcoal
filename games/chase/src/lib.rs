@@ -152,8 +152,8 @@ impl Simulation for ChaseSim {
         // Hand tags: the chaser's hands, swept from last tick, against the evader's body.
         let now = s.runners.map(|r| tag::hands(&r, &self.tuning));
         let (chaser, evader) = (usize::from(s.game.chaser), usize::from(s.game.evader()));
-        let feet = s.runners[evader].feet;
-        if (0..2).any(|h| tag::touches(s.hands[chaser][h], now[chaser][h], feet)) {
+        let (feet, height) = (s.runners[evader].feet, tag::body_height(&s.runners[evader]));
+        if (0..2).any(|h| tag::touches(s.hands[chaser][h], now[chaser][h], feet, height)) {
             s.tagged = true;
         }
         s.hands = now;
@@ -202,6 +202,9 @@ impl Simulation for ChaseSim {
             c.write_u8(r.regrab);
             c.write_f32(r.phase);
             c.write_u8(u8::from(r.jump_rising));
+            c.write_u8(u8::from(r.crouch_held));
+            c.write_u8(u8::from(r.crouched));
+            c.write_u8(r.slide_ticks);
             c.write_u8(r.wall_cooldown);
             c.write_u8(r.wall_ticks);
             for v in [r.wall_normal, r.last_wall_jump] {

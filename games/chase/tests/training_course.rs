@@ -18,7 +18,7 @@ use charcoal_core::{InputFrame, Replay, Simulation, run_replay};
 use charcoal_math::Vec3;
 use chase::ChaseSim;
 use chase::arena::{Arena, TRAINING};
-use chase::runner::{JUMP_BIT, Move, Runner, SPRINT_BIT, TUNING, Tuning, view_basis};
+use chase::runner::{CROUCH_BIT, JUMP_BIT, Move, Runner, SPRINT_BIT, TUNING, Tuning, view_basis};
 
 const SEED: u64 = 0x7124_1A16;
 /// Give up after a minute.
@@ -36,6 +36,8 @@ struct Waypoint {
     sprint: bool,
     /// Press jump once when this close to `to`.
     jump_within: Option<f32>,
+    /// Press crouch once, on the ground, when this close to `to`.
+    crouch_within: Option<f32>,
 }
 
 const fn wp(x: f32, z: f32, sprint: bool, jump_within: Option<f32>) -> Waypoint {
@@ -43,6 +45,17 @@ const fn wp(x: f32, z: f32, sprint: bool, jump_within: Option<f32>) -> Waypoint 
         to: (x, z),
         sprint,
         jump_within,
+        crouch_within: None,
+    }
+}
+
+/// Sprint toward (x, z) and press crouch (a slide) when `within` of it.
+const fn slide(x: f32, z: f32, within: f32) -> Waypoint {
+    Waypoint {
+        to: (x, z),
+        sprint: true,
+        jump_within: None,
+        crouch_within: Some(within),
     }
 }
 
@@ -65,7 +78,10 @@ const ROUTE: &[Waypoint] = &[
     // Kick off the wall (wall-jump) toward lane 3, land, turn hard into it.
     wp(6.5, 4.0, true, Some(99.0)),
     wp(6.6, 6.0, false, None),
-    // Lane 3, toward -X: up the ramp, across the platform, fall off; finish.
+    // Lane 3, toward -X: up the ramp, across the platform, fall off...
+    wp(1.5, 6.0, false, None),
+    // ...sprint and slide under the low bar; finish.
+    slide(-4.5, 6.0, 3.3),
     wp(-6.0, 6.0, false, None),
 ];
 
@@ -86,6 +102,7 @@ fn stick(dir: Vec3, buttons: u16) -> InputFrame {
 struct Bot {
     next: usize,
     jumped: bool,
+    crouched: bool,
 }
 
 impl Bot {
@@ -99,6 +116,7 @@ impl Bot {
         if dist < 0.5 {
             self.next += 1;
             self.jumped = false;
+            self.crouched = false;
             return self.input(r);
         }
         let mut buttons = if w.sprint { SPRINT_BIT } else { 0 };
@@ -112,6 +130,14 @@ impl Bot {
         {
             buttons |= JUMP_BIT;
             self.jumped = true;
+        }
+        if let Some(within) = w.crouch_within
+            && dist <= within
+            && r.grounded
+            && !self.crouched
+        {
+            buttons |= CROUCH_BIT;
+            self.crouched = true;
         }
         stick((to - flat) / dist, buttons)
     }
@@ -146,6 +172,7 @@ enum Event {
     WallRun,
     WallJump,
     Ramp,
+    Slide,
     Finish,
 }
 
@@ -203,6 +230,9 @@ fn events(replay: &Replay) -> Vec<Event> {
         if !prev.grounded && prev.hang.is_none() && prev.velocity.y < 6.0 && r.velocity.y > 6.5 {
             push(Event::WallJump, tick, &r);
         }
+        if r.slide_ticks == 1 {
+            push(Event::Slide, tick, &r);
+        }
         if r.grounded && r.ground_normal.y < 0.95 {
             push(Event::Ramp, tick, &r);
         }
@@ -255,6 +285,7 @@ fn capsule_completes_the_training_course() {
         SharpTurn,
         Ramp,
         Drop,
+        Slide,
         Finish,
     ];
     assert!(

@@ -24,5 +24,7 @@
         // Ramp up to a 1.5 m platform, then fall off its far end.
         (shape: Ramp(half: (1.0, 0.75, 1.0)), at: (4.0, 0.75, 6.0), yaw_deg: -90.0),
         (shape: Box(half: (1.0, 0.75, 1.0)), at: (2.0, 0.75, 6.0)),
+        // Low bar, 1.1 to 1.4 m up: too low to run under, slide under it.
+        (shape: Box(half: (0.3, 0.15, 1.5)), at: (-3.0, 1.25, 6.0)),
     ],
 )

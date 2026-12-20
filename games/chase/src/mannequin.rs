@@ -75,6 +75,8 @@ pub struct Pose {
     pub arms: [[f32; 2]; 2],
     /// Per side: hip swing forward and knee bend.
     pub legs: [[f32; 2]; 2],
+    /// How far the hips sit below standing height, in metres (crouch, slide).
+    pub drop: f32,
 }
 
 /// How far a runner travels per full run cycle (two steps), in metres.
@@ -130,6 +132,28 @@ pub fn pose(r: &Runner, phase: f32, t: &Tuning) -> Pose {
         p.arms[wall_side] = [2.4, 0.4];
         return p;
     }
+    if r.slide_ticks > 0 {
+        // Leaning back, lead leg out straight, trail leg folded under,
+        // hands down behind.
+        return Pose {
+            lean: -0.9,
+            arms: [[-0.5, 0.3]; 2],
+            legs: [[1.35, 0.1], [1.0, 2.4]],
+            drop: 0.6,
+            ..Pose::default()
+        };
+    }
+    if r.crouched && r.grounded {
+        // Low, knees deep, leaning in; a short step with the run cycle.
+        let s = 0.25 * k.min(0.5) * 2.0 * libm::sinf(phase * TAU);
+        return Pose {
+            lean: 1.0,
+            arms: [[0.4, 0.8]; 2],
+            legs: [[1.2 + s, 2.0], [1.2 - s, 2.0]],
+            drop: 0.42,
+            ..Pose::default()
+        };
+    }
     if !r.grounded {
         return if r.velocity.y > 0.0 {
             // Rising: lead knee up, trail leg back, arms driving up.
@@ -171,6 +195,7 @@ fn run_cycle(phase: f32, k: f32) -> Pose {
             [swing * s, 0.05 + knee * c.max(0.0)],
             [-swing * s, 0.05 + knee * (-c).max(0.0)],
         ],
+        drop: 0.0,
     }
 }
 
@@ -191,7 +216,7 @@ fn facing(r: &Runner) -> f32 {
 fn joints(r: &Runner, feet: Vec3, p: &Pose) -> [Mat4; BONES] {
     let root = Mat4::from_rotation_translation(
         Quat::from_rotation_y(facing(r)) * Quat::from_rotation_x(p.roll),
-        feet,
+        feet - Vec3::Y * p.drop,
     );
     let mut turn = [Quat::IDENTITY; BONES];
     turn[TORSO] = Quat::from_rotation_z(-p.lean);
@@ -248,6 +273,26 @@ mod tests {
             }
         }
         (lo, hi)
+    }
+
+    #[test]
+    fn crouch_and_slide_are_low_and_on_the_floor() {
+        let feet = Vec3::new(1.0, 0.5, -2.0);
+        let crouch = Runner {
+            grounded: true,
+            crouched: true,
+            ..Runner::default()
+        };
+        let slide = Runner {
+            slide_ticks: 5,
+            ..crouch
+        };
+        for (r, top) in [(crouch, 1.15), (slide, 1.05)] {
+            let p = pose(&r, 0.25, &tuning());
+            let (lo, hi) = extent(&transforms(&r, feet, &p));
+            assert!((lo - feet.y).abs() < 0.1, "feet at {lo}");
+            assert!(hi - feet.y < top, "head top at {}, feet {lo}", hi - feet.y);
+        }
     }
 
     #[test]

@@ -22,11 +22,23 @@ pub fn hands(r: &Runner, t: &Tuning) -> [Vec3; 2] {
     mannequin::hands(r, r.feet, &mannequin::pose(r, r.phase, t))
 }
 
-/// Does a hand moving from `from` to `to` touch the body standing on `feet`?
-pub fn touches(from: Vec3, to: Vec3, feet: Vec3) -> bool {
+/// Body height while crouched or sliding: a swipe overhead misses.
+pub const CROUCHED_HEIGHT: f32 = 1.0;
+
+/// The tag body's height for a runner.
+pub fn body_height(r: &Runner) -> f32 {
+    if r.crouched {
+        CROUCHED_HEIGHT
+    } else {
+        BODY_HEIGHT
+    }
+}
+
+/// Does a hand moving from `from` to `to` touch a body `height` tall standing on `feet`?
+pub fn touches(from: Vec3, to: Vec3, feet: Vec3, height: f32) -> bool {
     let axis = (
         feet + Vec3::Y * BODY_RADIUS,
-        feet + Vec3::Y * (BODY_HEIGHT - BODY_RADIUS),
+        feet + Vec3::Y * (height - BODY_RADIUS),
     );
     let reach = HAND_RADIUS + BODY_RADIUS;
     segment_distance_sq((from, to), axis) <= reach * reach
@@ -92,15 +104,19 @@ mod tests {
         let feet = Vec3::ZERO;
         // From 1 m in front to 1 m behind in one tick: neither end touches.
         let (a, b) = (Vec3::new(1.0, 1.2, 0.0), Vec3::new(-1.0, 1.2, 0.0));
-        assert!(!touches(a, a, feet) && !touches(b, b, feet));
-        assert!(touches(a, b, feet));
+        let h = BODY_HEIGHT;
+        assert!(!touches(a, a, feet, h) && !touches(b, b, feet, h));
+        assert!(touches(a, b, feet, h));
         // Above the head or just out of reach does not.
         assert!(!touches(
             Vec3::new(0.0, 2.2, 0.0),
             Vec3::new(0.0, 2.2, 0.0),
-            feet
+            feet,
+            h
         ));
+        // A swipe at chest height passes over a crouched body.
+        assert!(!touches(a, b, feet, CROUCHED_HEIGHT));
         let out = Vec3::new(HAND_RADIUS + BODY_RADIUS + 0.01, 1.0, 0.0);
-        assert!(!touches(out, out, feet));
+        assert!(!touches(out, out, feet, h));
     }
 }

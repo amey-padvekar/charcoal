@@ -35,8 +35,8 @@ Decided with the project owner (2026-12-20): walk is the default and sprint is h
 | Walk | Have (default) | Default speed, about 3.5 m/s. Precise for ledges and positioning | Slow: only for setting up |
 | Sprint | Have (held) | Full speed, 7.5 m/s. Needed for wall-runs and long jumps | Wide turns at speed |
 | Sharp turn / brake | Have | Hard braking on reversal makes direction changes quick | Speed is lost on the turn |
-| Crouch | Moveset 2 | Hold crouch: body about 1 m tall, slow, fits under low gaps. Cannot stand under a ceiling | Slow and low: caught in the open |
-| Slide | Moveset 2 | Crouch while sprinting: keeps speed, then slows over about 0.6 s, low body, passes under bars | Locked direction: its end is readable |
+| Crouch | Have | Hold crouch: body about 1 m tall, slow, fits under low gaps. Cannot stand under a ceiling | Slow and low: caught in the open |
+| Slide | Have | Crouch while sprinting: keeps speed, then slows over about 0.6 s, low body, passes under bars | Locked direction: its end is readable |
 
 ## Jumps and air
 
@@ -96,7 +96,7 @@ Each new move gets a training-course station and a check in the course bot test,
 ## Build order
 
 1. **Controls rework (done):** walk as default, sprint held, the crouch and action buttons mapped (no effect yet), variable jump.
-2. **Crouch and slide,** with a smaller body capsule and a headroom check before standing up.
+2. **Crouch and slide (done),** with a 1.0 m body capsule (also the tag body), a headroom check before standing or jumping, and a low bar station on the training course.
 3. **Juke and lunge** on the action button by role.
 4. **Landing roll and stumble.**
 5. **Arena pieces** (bars, gaps), training stations and bot checks for each move.

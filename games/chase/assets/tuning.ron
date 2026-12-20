@@ -25,6 +25,13 @@
     max_slope_deg: 50.0,
     // How far down a grounded runner sticks to the ground (walking down slopes and steps).
     ground_snap: 0.25,
+    // Crouch (held) is slow and 1.0 m tall. A crouch press while sprinting at
+    // least slide_min_speed slides: locked direction, slowing by slide_decel
+    // m/s each second, for at most slide_max_ticks (docs/MOVES.md).
+    crouch_speed: 2.0,
+    slide_min_speed: 5.5,
+    slide_decel: 5.0,
+    slide_max_ticks: 40,
     // Vault: running into an obstacle this high (above the feet) and at most
     // this deep hops over it without a button.
     vault_min_height: 0.3,

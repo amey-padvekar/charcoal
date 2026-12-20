@@ -30,6 +30,12 @@ pub const CAPSULE: Capsule = Capsule {
 };
 /// Capsule centre above the feet.
 const CENTER: f32 = CAPSULE.half_height + CAPSULE.radius;
+/// Crouched or sliding: 1.0 m tall, same radius and feet.
+pub const CROUCHED: Capsule = Capsule {
+    half_height: 0.2,
+    radius: 0.3,
+};
+const CROUCHED_CENTER: f32 = CROUCHED.half_height + CROUCHED.radius;
 /// Gap kept between the capsule and surfaces, so sliding never starts inside one.
 const SKIN: f32 = 0.01;
 const MAX_SLIDES: usize = 4;
@@ -81,6 +87,14 @@ pub struct Tuning {
     pub vault_max_depth: f32,
     pub vault_reach: f32,
     pub vault_min_speed: f32,
+    /// Top speed while crouched.
+    pub crouch_speed: f32,
+    /// A crouch press while sprinting at least this fast slides.
+    pub slide_min_speed: f32,
+    /// Speed lost per second while sliding.
+    pub slide_decel: f32,
+    /// Longest slide.
+    pub slide_max_ticks: u8,
     pub vault_speed: f32,
     pub vault_rise_speed: f32,
     pub vault_clearance: f32,
@@ -142,6 +156,9 @@ impl Tuning {
             ("vault_max_depth", t.vault_max_depth),
             ("vault_reach", t.vault_reach),
             ("vault_min_speed", t.vault_min_speed),
+            ("crouch_speed", t.crouch_speed),
+            ("slide_min_speed", t.slide_min_speed),
+            ("slide_decel", t.slide_decel),
             ("vault_speed", t.vault_speed),
             ("vault_rise_speed", t.vault_rise_speed),
             ("vault_clearance", t.vault_clearance),
@@ -184,6 +201,12 @@ pub struct Runner {
     pub jump_buffer: u8,
     /// Jump was held last tick (jumps fire on the press, not the hold).
     pub jump_held: bool,
+    /// Crouch was held last tick (a slide starts on the press).
+    pub crouch_held: bool,
+    /// Low body (`CROUCHED`): crouching or sliding, or kept low by a ceiling.
+    pub crouched: bool,
+    /// Ticks into a slide; 0 when not sliding.
+    pub slide_ticks: u8,
     /// Vault or climb in progress, if any.
     pub path: Option<PathMove>,
     /// Hanging from a ledge, if so.
@@ -291,6 +314,9 @@ pub fn step(
         r.jump_buffer = r.jump_buffer.saturating_sub(1);
     }
     r.jump_held = jump_down;
+    let crouch_down = input.pressed(CROUCH_BIT);
+    let crouch_pressed = crouch_down && !r.crouch_held;
+    r.crouch_held = crouch_down;
     if r.grounded {
         r.coyote = t.coyote_ticks;
     } else {
@@ -338,7 +364,11 @@ pub fn step(
             return;
         }
     }
-    if r.path.is_none() && r.grounded {
+    let sprint = input.pressed(SPRINT_BIT);
+    if r.path.is_none() {
+        crouch_and_slide(r, crouch_down, crouch_pressed, sprint, world, t);
+    }
+    if r.path.is_none() && r.grounded && !r.crouched {
         r.path = plan_ground_move(r, wish, world, t);
     }
     if r.path.is_none()
@@ -377,7 +407,6 @@ pub fn step(
         return;
     }
 
-    let sprint = input.pressed(SPRINT_BIT);
     if r.wall_run.is_none() && !r.grounded && !kicked && sprint && r.wall_cooldown == 0 {
         r.wall_run = start_wall_run(r, wish, world, t);
         if r.wall_run.is_some() {
@@ -386,7 +415,13 @@ pub fn step(
     }
 
     // Horizontal velocity eases toward the stick's target velocity.
-    let top = if sprint { t.sprint_speed } else { t.walk_speed };
+    let top = if r.crouched {
+        t.crouch_speed
+    } else if sprint {
+        t.sprint_speed
+    } else {
+        t.walk_speed
+    };
     let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z);
     let flat = if let Some(w) = r.wall_run {
         // Along the wall at sprint speed, pressed lightly into it to keep contact.
@@ -399,6 +434,10 @@ pub fn step(
         w.dir * along - w.normal
     } else if kicked {
         flat
+    } else if r.slide_ticks > 0 {
+        // Locked to its direction, slowing down.
+        let speed = flat.length();
+        flat * ((speed - t.slide_decel * DT).max(0.0) / speed)
     } else {
         let target = wish * top;
         let accel = if !r.grounded {
@@ -414,7 +453,10 @@ pub fn step(
     r.velocity.x = flat.x;
     r.velocity.z = flat.z;
 
-    let jumped = !kicked && r.jump_buffer > 0 && (r.grounded || r.coyote > 0);
+    let jumped = !kicked
+        && r.jump_buffer > 0
+        && (r.grounded || r.coyote > 0)
+        && (!r.crouched || can_stand(r.feet, world));
     let wall = r.wall_run.map_or(r.wall_normal, |w| w.normal);
     let wall_jumped = !jumped
         && !kicked
@@ -431,6 +473,9 @@ pub fn step(
         r.coyote = 0;
         r.grounded = false;
         r.jump_rising = true;
+        // Jumping stands up, out of a crouch or a slide.
+        r.crouched = false;
+        r.slide_ticks = 0;
     } else if r.grounded {
         // Run along the ground plane at full horizontal speed, so slopes
         // neither slow the runner nor launch it off their top.
@@ -452,10 +497,11 @@ pub fn step(
         r.jump_rising = false;
     }
 
-    depenetrate(r, world);
+    let (body, center) = body(r);
+    depenetrate(r, body, center, world);
     let was_grounded = r.grounded;
     let motion = r.velocity * DT;
-    for n in move_and_slide(&mut r.feet, motion, world) {
+    for n in move_and_slide(&mut r.feet, motion, body, center, world) {
         // Lose the velocity that pushed into the surface.
         r.velocity -= n * r.velocity.dot(n).min(0.0);
         // Remember walls touched in the air, for wall-jumps.
@@ -476,8 +522,7 @@ pub fn step(
             2.0 * SKIN
         };
         let min_up = libm::cosf(t.max_slope_deg.to_radians());
-        if let Some(hit) =
-            world.sweep_capsule(CAPSULE, r.feet + Vec3::Y * CENTER, Vec3::NEG_Y * reach)
+        if let Some(hit) = world.sweep_capsule(body, r.feet + Vec3::Y * center, Vec3::NEG_Y * reach)
             && hit.normal.y >= min_up
         {
             r.feet.y -= (hit.fraction * reach - SKIN).max(0.0);
@@ -529,10 +574,54 @@ pub fn step(
     }
 }
 
+/// The runner's collision capsule and its centre height above the feet.
+pub fn body(r: &Runner) -> (Capsule, f32) {
+    if r.crouched {
+        (CROUCHED, CROUCHED_CENTER)
+    } else {
+        (CAPSULE, CENTER)
+    }
+}
+
+/// Is there room to stand up at `feet`?
+fn can_stand(feet: Vec3, world: &StaticWorld) -> bool {
+    world
+        .capsule_penetrations(CAPSULE, feet + Vec3::Y * CENTER)
+        .iter()
+        .all(|p| p.depth <= SKIN)
+}
+
+/// Crouch while held on the ground; a press at sprint speed slides instead.
+/// A slide runs until it is too slow, too long or leaves the ground. The
+/// runner stays low until crouch is released and there is room to stand.
+fn crouch_and_slide(
+    r: &mut Runner,
+    crouch_down: bool,
+    crouch_pressed: bool,
+    sprint: bool,
+    world: &StaticWorld,
+    t: &Tuning,
+) {
+    let speed = Vec3::new(r.velocity.x, 0.0, r.velocity.z).length();
+    if r.slide_ticks > 0 {
+        r.slide_ticks = r.slide_ticks.saturating_add(1);
+        if !r.grounded || r.slide_ticks > t.slide_max_ticks || speed < t.crouch_speed {
+            r.slide_ticks = 0;
+        }
+    } else if crouch_pressed && r.grounded && sprint && speed >= t.slide_min_speed {
+        r.slide_ticks = 1;
+    }
+    if r.slide_ticks > 0 || (crouch_down && r.grounded) {
+        r.crouched = true;
+    } else if r.crouched && can_stand(r.feet, world) {
+        r.crouched = false;
+    }
+}
+
 /// Push the runner out of anything it overlaps.
-fn depenetrate(r: &mut Runner, world: &StaticWorld) {
+fn depenetrate(r: &mut Runner, body: Capsule, center: f32, world: &StaticWorld) {
     for _ in 0..MAX_SLIDES {
-        let pushes = world.capsule_penetrations(CAPSULE, r.feet + Vec3::Y * CENTER);
+        let pushes = world.capsule_penetrations(body, r.feet + Vec3::Y * center);
         let Some(p) = pushes.first() else {
             return;
         };
@@ -542,7 +631,13 @@ fn depenetrate(r: &mut Runner, world: &StaticWorld) {
 
 /// Move the feet by `motion`, sliding along whatever is hit. Returns the
 /// normals of the surfaces hit, in order.
-fn move_and_slide(feet: &mut Vec3, motion: Vec3, world: &StaticWorld) -> Vec<Vec3> {
+fn move_and_slide(
+    feet: &mut Vec3,
+    motion: Vec3,
+    body: Capsule,
+    center: f32,
+    world: &StaticWorld,
+) -> Vec<Vec3> {
     let mut normals = Vec::new();
     let mut rest = motion;
     for _ in 0..MAX_SLIDES {
@@ -550,7 +645,7 @@ fn move_and_slide(feet: &mut Vec3, motion: Vec3, world: &StaticWorld) -> Vec<Vec
         if len < 1e-6 {
             break;
         }
-        let Some(hit) = world.sweep_capsule(CAPSULE, *feet + Vec3::Y * CENTER, rest) else {
+        let Some(hit) = world.sweep_capsule(body, *feet + Vec3::Y * center, rest) else {
             *feet += rest;
             break;
         };
@@ -761,6 +856,8 @@ fn plan_ground_move(r: &Runner, wish: Vec3, world: &StaticWorld, t: &Tuning) -> 
     }
     let max = t.vault_max_height.max(t.climb_max_height);
     let l = ledge_ahead(r.feet, dir, t.vault_reach, max, world)?;
+    // Only obstacles that stand on the floor: a bar overhead is no ledge.
+    world.cast_ray(r.feet + Vec3::Y * 0.1, dir, l.face + 0.1)?;
     let height = l.top - r.feet.y;
     if height < t.vault_min_height {
         return None;
@@ -846,7 +943,7 @@ fn move_toward(from: Vec3, to: Vec3, max_step: f32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arena::{Arena, GREYBOX};
+    use crate::arena::{Arena, GREYBOX, TRAINING};
 
     struct Rig {
         world: StaticWorld,
@@ -861,7 +958,11 @@ mod tests {
 
     impl Rig {
         fn at(feet: Vec3) -> Self {
-            let arena = Arena::from_ron(GREYBOX).unwrap();
+            Self::in_arena(GREYBOX, feet)
+        }
+
+        fn in_arena(ron: &str, feet: Vec3) -> Self {
+            let arena = Arena::from_ron(ron).unwrap();
             Self {
                 world: arena.world().unwrap(),
                 tuning: Tuning::from_ron(TUNING).unwrap(),
@@ -908,10 +1009,11 @@ mod tests {
                     &self.tuning,
                     Some(6.0),
                 );
-                let center = self.runner.feet + Vec3::Y * CENTER;
+                let (body, center) = body(&self.runner);
+                let center = self.runner.feet + Vec3::Y * center;
                 assert!(
                     self.world
-                        .capsule_penetrations(CAPSULE, center)
+                        .capsule_penetrations(body, center)
                         .iter()
                         .all(|p| p.depth < 0.02),
                     "runner sank into a collider at {:?}",
@@ -1087,6 +1189,74 @@ mod tests {
         rig.run(Vec3::NEG_X, SPRINT_BIT, 10);
         let v = rig.runner.velocity.length();
         assert!((v - t.sprint_speed).abs() < 0.08, "sprint {v}");
+    }
+
+    #[test]
+    fn crouch_is_slow_and_low() {
+        let t = Tuning::from_ron(TUNING).unwrap();
+        let mut rig = Rig::at(Vec3::new(0.0, 0.0, 4.5));
+        rig.idle(5);
+        rig.run(Vec3::NEG_X, CROUCH_BIT | SPRINT_BIT, 20);
+        let v = rig.runner.velocity.length();
+        assert!(rig.runner.crouched && rig.runner.slide_ticks == 0);
+        assert!((v - t.crouch_speed).abs() < 0.04, "crouch {v}");
+        assert_eq!(body(&rig.runner).0, CROUCHED);
+        rig.run(Vec3::NEG_X, 0, 1);
+        assert!(!rig.runner.crouched, "stands up when released");
+    }
+
+    #[test]
+    fn slide_keeps_its_line_and_slows_then_ends() {
+        let t = Tuning::from_ron(TUNING).unwrap();
+        // The open middle of the training course.
+        let mut rig = Rig::in_arena(TRAINING, Vec3::new(-8.0, 0.0, 0.0));
+        rig.idle(5);
+        rig.run(Vec3::X, SPRINT_BIT, 10);
+        rig.run(Vec3::X, SPRINT_BIT | CROUCH_BIT, 1);
+        assert!(rig.runner.slide_ticks > 0 && rig.runner.crouched);
+        let start = rig.runner.velocity;
+        // Steering does not turn a slide, and it slows down.
+        rig.run(Vec3::Z, SPRINT_BIT | CROUCH_BIT, 10);
+        let v = rig.runner.velocity;
+        assert!(v.normalize().dot(start.normalize()) > 0.99, "{v:?}");
+        assert!(v.length() < start.length() - 0.5, "{v:?}");
+        // It ends; still held, the runner stays crouched.
+        rig.run(
+            Vec3::X,
+            SPRINT_BIT | CROUCH_BIT,
+            usize::from(t.slide_max_ticks),
+        );
+        assert!(rig.runner.slide_ticks == 0 && rig.runner.crouched);
+        // A press at walking speed crouches; it does not slide.
+        rig.run(Vec3::X, 0, 20);
+        rig.run(Vec3::X, CROUCH_BIT, 1);
+        assert!(rig.runner.crouched && rig.runner.slide_ticks == 0);
+    }
+
+    #[test]
+    fn low_bar_blocks_standing_and_keeps_a_crouch_low() {
+        // Training bar: x -3.3..-2.7, z 4.5..7.5, 1.1 to 1.4 m up.
+        let mut rig = Rig::in_arena(TRAINING, Vec3::new(-1.0, 0.0, 6.0));
+        rig.idle(5);
+        rig.run(Vec3::NEG_X, SPRINT_BIT, 40);
+        assert!(rig.runner.path.is_none() && rig.runner.grounded);
+        assert!(
+            rig.runner.feet.x > -2.7,
+            "ran under the bar: {:?}",
+            rig.runner.feet
+        );
+        // Crouch under it and let go: no room to stand, so it stays low.
+        rig.run(Vec3::NEG_X, CROUCH_BIT, 20);
+        rig.run(Vec3::ZERO, 0, 5);
+        assert!(rig.runner.feet.x < -2.7 && rig.runner.feet.x > -3.3);
+        assert!(rig.runner.crouched, "stood up under the bar");
+        assert!(!rig.runner.grounded || rig.runner.feet.y.abs() < 0.02);
+        // Jumping needs room to stand too.
+        rig.run(Vec3::ZERO, JUMP_BIT, 1);
+        assert!(rig.runner.grounded, "jumped into the bar");
+        // Walk out the far side and it stands.
+        rig.run(Vec3::NEG_X, 0, 30);
+        assert!(!rig.runner.crouched && rig.runner.feet.x < -3.6);
     }
 
     #[test]
