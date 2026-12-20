@@ -103,6 +103,20 @@ impl Simulation for ChaseSim {
             c.write_u8(u8::from(r.grounded) | u8::from(r.jump_held) << 1);
             c.write_u8(r.coyote);
             c.write_u8(r.jump_buffer);
+            match r.vault {
+                None => c.write_u8(0),
+                Some(v) => {
+                    c.write_u8(1);
+                    for p in [v.from, v.over, v.to, v.exit] {
+                        c.write_f32(p.x);
+                        c.write_f32(p.y);
+                        c.write_f32(p.z);
+                    }
+                    c.write_u8(v.tick);
+                    c.write_u8(v.rise_ticks);
+                    c.write_u8(v.ticks);
+                }
+            }
         }
         c.finish()
     }

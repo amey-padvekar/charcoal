@@ -108,10 +108,12 @@ fn runners_actually_move() {
     let mut sim = sim(replay.seed);
     let start = sim.state.runners;
     let mut airborne = [false; 2];
+    let mut vaults = 0;
     for inputs in replay.ticks() {
         sim.step(inputs);
         for (i, r) in sim.state.runners.iter().enumerate() {
             airborne[i] |= r.feet.y > 0.3 && !r.grounded;
+            vaults += usize::from(r.vault.is_some_and(|v| v.tick == 1));
             assert!(r.feet.y > -0.05, "runner {i} fell through the floor");
             assert!(r.feet.x.abs() <= 6.0 && r.feet.z.abs() <= 6.0);
         }
@@ -120,4 +122,5 @@ fn runners_actually_move() {
         assert!(a.feet.distance(b.feet) > 1.0);
     }
     assert_eq!(airborne, [true; 2], "both runners jumped");
+    assert!(vaults > 0, "the replay exercises vaults");
 }
