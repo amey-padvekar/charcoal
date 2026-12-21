@@ -20,7 +20,7 @@ use charcoal_physics::StaticWorld;
 
 use arena::{Arena, ArenaError};
 use rules::{End, Match, Phase, Rules};
-use runner::{Runner, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, VIEWS};
+use runner::{JUMP_BIT, Runner, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT, VIEWS};
 
 /// Everything a rollback would snapshot.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,8 +31,9 @@ pub struct SimState {
     pub runners: [Runner; 2],
     /// Shared camera view, `0..VIEWS` (ADR-0002); controls follow it.
     pub view: u8,
-    /// Each player's view buttons held last tick (turns fire on the press).
-    pub view_held: [u16; 2],
+    /// Each player's view and jump buttons held last tick: turns and the
+    /// rematch fire on the press.
+    pub buttons_held: [u16; 2],
     /// Roles, timer and score. In practice only `game.chaser` is used.
     pub game: Match,
     /// Each runner's hand tips last tick, the start of this tick's hand sweep.
@@ -40,7 +41,14 @@ pub struct SimState {
     /// Set on the tick the chaser's hand touches the evader. In a match the
     /// tag ends the chase and the reset clears it; in practice it stays set.
     pub tagged: bool,
+    /// A hand is within near-miss range and has not touched yet.
+    pub near: bool,
+    /// Ticks left to show the last near miss.
+    pub near_flash: u8,
 }
+
+/// How long the HUD shows a near miss, in ticks.
+const NEAR_FLASH: u8 = 45;
 
 pub struct ChaseSim {
     pub state: SimState,
@@ -82,9 +90,11 @@ impl ChaseSim {
                 hands: runners.map(|r| tag::hands(&r, &tuning)),
                 runners,
                 view: arena.view,
-                view_held: [0; 2],
+                buttons_held: [0; 2],
                 game: Match::new(0, &Rules::MATCH),
                 tagged: false,
+                near: false,
+                near_flash: 0,
             },
             world: arena.world()?,
             tuning,
@@ -103,10 +113,8 @@ impl ChaseSim {
         rules: Rules,
     ) -> Result<Self, ArenaError> {
         let mut sim = Self::new(arena, tuning, seed)?;
-        let chaser = (sim.state.rng.next_u32() & 1) as u8;
-        sim.state.game = Match::new(chaser, &rules);
         sim.rules = Some(rules);
-        sim.reset_runners();
+        sim.rematch(&rules);
         Ok(sim)
     }
 
@@ -118,6 +126,15 @@ impl ChaseSim {
         s.runners[1 - chaser] = Runner::at(self.spawns[1]);
         s.hands = s.runners.map(|r| tag::hands(&r, &self.tuning));
         s.tagged = false;
+        s.near = false;
+        s.near_flash = 0;
+    }
+
+    /// Starts a match over with the same rules: a new coin toss, a clean score.
+    fn rematch(&mut self, rules: &Rules) {
+        let chaser = (self.state.rng.next_u32() & 1) as u8;
+        self.state.game = Match::new(chaser, rules);
+        self.reset_runners();
     }
 }
 
@@ -125,8 +142,9 @@ impl Simulation for ChaseSim {
     fn step(&mut self, inputs: &[InputFrame]) {
         let s = &mut self.state;
         // Either player can orbit the camera; controls follow from this tick on.
-        for (held, input) in s.view_held.iter_mut().zip(inputs) {
-            let down = input.buttons & (VIEW_LEFT_BIT | VIEW_RIGHT_BIT);
+        let mut jump_pressed = false;
+        for (held, input) in s.buttons_held.iter_mut().zip(inputs) {
+            let down = input.buttons & (VIEW_LEFT_BIT | VIEW_RIGHT_BIT | JUMP_BIT);
             let pressed = down & !*held;
             if pressed & VIEW_RIGHT_BIT != 0 {
                 s.view = (s.view + 1) % VIEWS;
@@ -134,6 +152,7 @@ impl Simulation for ChaseSim {
             if pressed & VIEW_LEFT_BIT != 0 {
                 s.view = (s.view + VIEWS - 1) % VIEWS;
             }
+            jump_pressed |= pressed & JUMP_BIT != 0;
             *held = down;
         }
         // In a match, runners stand frozen while waiting and once it is over.
@@ -144,19 +163,30 @@ impl Simulation for ChaseSim {
             if frozen {
                 break;
             }
-            let before = r.feet;
+            let before = *r;
             let chasing = i == chaser;
             runner::step(r, input, s.view, &self.world, &self.tuning, walls, chasing);
-            let moved = Vec3::new(r.feet.x - before.x, 0.0, r.feet.z - before.z).length();
+            let moved = Vec3::new(r.feet.x - before.feet.x, 0.0, r.feet.z - before.feet.z).length();
             let speed = Vec3::new(r.velocity.x, 0.0, r.velocity.z).length();
             r.phase = (r.phase + moved / mannequin::stride(speed, &self.tuning)).fract();
+            s.game.stats[i].moves += runner::moves_started(&before, r);
         }
         // Hand tags: the chaser's hands, swept from last tick, against the evader's body.
         let now = s.runners.map(|r| tag::hands(&r, &self.tuning));
         let (chaser, evader) = (usize::from(s.game.chaser), usize::from(s.game.evader()));
         let (feet, height) = (s.runners[evader].feet, tag::body_height(&s.runners[evader]));
-        if (0..2).any(|h| tag::touches(s.hands[chaser][h], now[chaser][h], feet, height)) {
+        let (from, to) = (s.hands[chaser], now[chaser]);
+        let within = |gap| (0..2).any(|h| tag::within(from[h], to[h], feet, height, gap));
+        s.near_flash = s.near_flash.saturating_sub(1);
+        if within(0.0) {
             s.tagged = true;
+            s.near = false;
+        } else if !frozen && within(tag::NEAR_MISS) {
+            s.near = true;
+        } else if s.near && !within(tag::NEAR_CLEAR) {
+            s.near = false;
+            s.near_flash = NEAR_FLASH;
+            s.game.stats[evader].near_misses += 1;
         }
         s.hands = now;
 
@@ -177,6 +207,8 @@ impl Simulation for ChaseSim {
             }
             if g.phase == Phase::Ready(rules.ready_ticks) {
                 self.reset_runners();
+            } else if jump_pressed && matches!(g.phase, Phase::Over { wait: 0, .. }) {
+                self.rematch(&rules);
             }
         }
         self.state.tick += 1;
@@ -190,7 +222,7 @@ impl Simulation for ChaseSim {
         c.write_u64(state);
         c.write_u64(inc);
         c.write_u8(s.view);
-        c.write_u32(u32::from(s.view_held[0]) | u32::from(s.view_held[1]) << 16);
+        c.write_u32(u32::from(s.buttons_held[0]) | u32::from(s.buttons_held[1]) << 16);
         for r in &s.runners {
             for v in [r.feet, r.velocity, r.ground_normal] {
                 c.write_f32(v.x);
@@ -269,7 +301,7 @@ impl Simulation for ChaseSim {
         let (phase, ticks) = match g.phase {
             Phase::Ready(t) => (0, t),
             Phase::Chase(t) => (1, t),
-            Phase::Over { winner } => (2, u16::from(winner)),
+            Phase::Over { winner, wait } => (2, u16::from(winner) << 8 | u16::from(wait)),
         };
         c.write_u8(phase);
         c.write_u32(u32::from(ticks));
@@ -283,7 +315,15 @@ impl Simulation for ChaseSim {
         c.write_u32(sd[0]);
         c.write_u32(sd[1]);
         c.write_u8(g.last.map_or(0, |e| e as u8 + 1));
-        c.write_u8(u8::from(s.tagged));
+        c.write_u8(g.streak);
+        for st in &g.stats {
+            c.write_u32(u32::from(st.longest_evasion));
+            c.write_u32(st.fastest_tag.map_or(u32::MAX, u32::from));
+            c.write_u32(u32::from(st.near_misses));
+            c.write_u32(u32::from(st.moves));
+        }
+        c.write_u8(u8::from(s.tagged) | u8::from(s.near) << 1);
+        c.write_u8(s.near_flash);
         for v in s.hands.iter().flatten() {
             c.write_f32(v.x);
             c.write_f32(v.y);
@@ -343,6 +383,23 @@ mod tests {
         // Tagged by a hand, before the bodies (0.6 m apart at contact) meet.
         let gap = sim.state.runners[1].feet.x - sim.state.runners[0].feet.x;
         assert!(gap > 0.3, "tagged at {gap} m");
+    }
+
+    #[test]
+    fn a_hand_passing_close_is_one_near_miss() {
+        // The chaser runs past, 0.8 m to the side: close, but no touch.
+        // Twice as far out it is not even close.
+        for (side, misses) in [(0.8, 1), (1.6, 0)] {
+            let mut sim = sim_at([-4.5, -4.5], [-3.2, -4.5 - side]);
+            let mut flashed = false;
+            for _ in 0..45 {
+                sim.step(&[toward(Vec3::X), InputFrame::default()]);
+                flashed |= sim.state.near_flash > 0;
+            }
+            assert!(!sim.state.tagged);
+            assert_eq!(sim.state.game.stats[1].near_misses, misses, "side {side}");
+            assert_eq!(flashed, misses > 0);
+        }
     }
 
     #[test]

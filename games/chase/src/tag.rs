@@ -34,13 +34,24 @@ pub fn body_height(r: &Runner) -> f32 {
     }
 }
 
+/// A hand this close to the body without touching it is a near miss, in metres.
+pub const NEAR_MISS: f32 = 0.3;
+/// The hands must get this far away again before the miss counts, so arms
+/// swinging at the edge of `NEAR_MISS` count once.
+pub const NEAR_CLEAR: f32 = 0.6;
+
 /// Does a hand moving from `from` to `to` touch a body `height` tall standing on `feet`?
 pub fn touches(from: Vec3, to: Vec3, feet: Vec3, height: f32) -> bool {
+    within(from, to, feet, height, 0.0)
+}
+
+/// Like [`touches`], but true up to `gap` metres short of a touch.
+pub fn within(from: Vec3, to: Vec3, feet: Vec3, height: f32, gap: f32) -> bool {
     let axis = (
         feet + Vec3::Y * BODY_RADIUS,
         feet + Vec3::Y * (height - BODY_RADIUS),
     );
-    let reach = HAND_RADIUS + BODY_RADIUS;
+    let reach = HAND_RADIUS + BODY_RADIUS + gap;
     segment_distance_sq((from, to), axis) <= reach * reach
 }
 

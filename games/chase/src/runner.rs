@@ -692,6 +692,28 @@ pub fn step(
     }
 }
 
+/// How many moves (vault, climb, wall-run, wall-jump, slide, juke, lunge,
+/// roll) started between two consecutive ticks of a runner.
+pub fn moves_started(before: &Runner, now: &Runner) -> u16 {
+    let action = now.action.is_some_and(|a| {
+        a.ticks == 0
+            && matches!(
+                a.kind,
+                ActionKind::Juke | ActionKind::Lunge | ActionKind::Roll
+            )
+    });
+    [
+        before.path.is_none() && now.path.is_some(),
+        before.wall_run.is_none() && now.wall_run.is_some(),
+        now.last_wall_jump != Vec3::ZERO && now.last_wall_jump != before.last_wall_jump,
+        before.slide_ticks == 0 && now.slide_ticks > 0,
+        action,
+    ]
+    .into_iter()
+    .map(u16::from)
+    .sum()
+}
+
 /// Forward along the runner's heading, on the ground plane.
 pub fn forward(r: &Runner) -> Vec3 {
     Vec3::new(libm::cosf(r.heading), 0.0, -libm::sinf(r.heading))

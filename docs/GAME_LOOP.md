@@ -56,7 +56,7 @@ Every match is already a deterministic input replay of a few kilobytes, which ma
 
 ## First steps
 
-1. Rematch, streaks on the HUD, near-miss feedback and the post-match summary: cheap, and they make couch play sticky now.
+1. **Done:** rematch, streaks on the HUD, near-miss feedback and the post-match summary: cheap, and they make couch play sticky now.
 2. Title screen, mode select (quick, standard, series), controller assignment and pause.
 3. Local profile with records and the head-to-head record.
 4. Runner cam: a perspective camera at a runner's head for replays and the post-match summary (the tag, or the last-second escape, from the evader's eyes). Render-side only: no sim or input change, so replays stay valid.

@@ -403,10 +403,12 @@ impl App for Game {
     }
 }
 
-/// Logs chase starts and ends, and the result; the HUD comes later.
+/// Logs chase starts and ends, the result and rematches.
 fn log_match(before: &Match, now: &Match) {
     let runner = |i: u8| if i == 0 { "P1" } else { "P2" };
-    if now.played != before.played {
+    if now.played < before.played {
+        tracing::info!("rematch");
+    } else if now.played != before.played {
         let sd = if now.sudden_death.is_some() || before.sudden_death.is_some() {
             " (sudden death)"
         } else {
@@ -428,7 +430,8 @@ fn log_match(before: &Match, now: &Match) {
             runner(now.evader())
         );
     }
-    if let (Phase::Over { winner }, false) = (now.phase, matches!(before.phase, Phase::Over { .. }))
+    if let (Phase::Over { winner, .. }, false) =
+        (now.phase, matches!(before.phase, Phase::Over { .. }))
     {
         tracing::info!("match over: {} wins", runner(winner));
     }

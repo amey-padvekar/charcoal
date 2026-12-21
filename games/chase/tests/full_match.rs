@@ -16,8 +16,8 @@ use charcoal_core::{InputFrame, Replay, Simulation, run_replay};
 use charcoal_math::Vec3;
 use chase::ChaseSim;
 use chase::arena::{Arena, GREYBOX};
-use chase::rules::{End, Phase, Rules};
-use chase::runner::{TUNING, Tuning, view_basis};
+use chase::rules::{End, Match, Phase, REMATCH_WAIT, Rules};
+use chase::runner::{JUMP_BIT, TUNING, Tuning, view_basis};
 
 const SEED: u64 = 0x3A7C_4001;
 const RULES: Rules = Rules {
@@ -135,7 +135,33 @@ fn full_match_with_sudden_death() {
         "one survival each; sudden death scores nothing"
     );
     assert_eq!(g.played, 8, "four chases, then sudden death twice over");
-    assert_eq!(g.phase, Phase::Over { winner: a });
+    assert!(matches!(g.phase, Phase::Over { winner, .. } if winner == a));
+    let evasions = [0, 1].map(|i| g.stats[i].longest_evasion);
+    assert_eq!(evasions, [RULES.chase_ticks; 2]);
+    assert!(g.stats.iter().all(|s| s.fastest_tag.is_some()));
+
+    // Jump starts a rematch, but only a press after the summary has shown.
+    let jump = [
+        InputFrame::default(),
+        InputFrame {
+            buttons: JUMP_BIT,
+            ..InputFrame::default()
+        },
+    ];
+    let idle = [InputFrame::default(); 2];
+    sim.step(&jump);
+    for _ in 0..REMATCH_WAIT {
+        sim.step(&jump);
+    }
+    assert!(matches!(sim.state.game.phase, Phase::Over { wait: 0, .. }));
+    sim.step(&idle);
+    sim.step(&jump);
+    let chaser = sim.state.game.chaser;
+    assert_eq!(sim.state.game, Match::new(chaser, &RULES));
+    for _ in 0..=RULES.ready_ticks {
+        sim.step(&idle);
+    }
+    assert!(matches!(sim.state.game.phase, Phase::Chase(_)));
 }
 
 #[test]

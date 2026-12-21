@@ -7,10 +7,13 @@ use crate::SimState;
 use crate::rules::{End, Phase, Rules};
 
 const WHITE: [f32; 4] = [0.9, 0.9, 0.92, 1.0];
+const RED: [f32; 4] = [1.0, 0.25, 0.2, 1.0];
 const DIM: [f32; 4] = [0.45, 0.47, 0.52, 1.0];
 /// Inside width of the panel, in cells.
 const WIDTH: usize = 30;
 const TICKS_PER_SECOND: u16 = 60;
+/// The clock pulses for the last this many ticks of a chase.
+const FINAL_TICKS: u16 = 5 * TICKS_PER_SECOND;
 
 fn name(i: u8) -> &'static str {
     if i == 0 { "P1" } else { "P2" }
@@ -67,7 +70,19 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
         Phase::Chase(t) => clock(rules.chase_ticks.saturating_sub(t)),
         Phase::Over { .. } => String::from("--:--.-"),
     };
-    out.push(text(at(WIDTH - 1 - time.len()), 1, time, WHITE));
+    let time_color = match g.phase {
+        Phase::Chase(t) => {
+            let left = rules.chase_ticks.saturating_sub(t);
+            let lit = left % 30 >= 15;
+            if left <= FINAL_TICKS && lit {
+                RED
+            } else {
+                WHITE
+            }
+        }
+        _ => WHITE,
+    };
+    out.push(text(at(WIDTH - 1 - time.len()), 1, time, time_color));
 
     // Row 2: roles, then which chase.
     let roles = format!("{} CHASES {}", name(chaser), name(evader));
@@ -95,7 +110,7 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
             };
             Some((format!(" {last}READY {seconds} "), WHITE))
         }
-        Phase::Over { winner } => Some((
+        Phase::Over { winner, .. } => Some((
             format!(
                 " {} WINS {}-{} ",
                 name(winner),
@@ -104,11 +119,49 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
             ),
             colors[usize::from(winner)],
         )),
+        Phase::Chase(_) if s.near_flash > 0 => {
+            Some((String::from(" NEAR MISS! "), colors[usize::from(evader)]))
+        }
         Phase::Chase(_) => None,
     };
-    if let Some((m, color)) = message {
+    let mut centred = |row: i32, m: String, color| {
         let col = (cols as i32 - m.chars().count() as i32) / 2;
-        out.push(text(col, 5, m, color));
+        out.push(text(col, row, m, color));
+    };
+    if g.streak >= 2 && !matches!(g.phase, Phase::Over { .. }) {
+        let m = format!(" {} SURVIVED {} IN A ROW ", name(evader), g.streak);
+        centred(4, m, colors[usize::from(evader)]);
+    }
+    if let Some((m, color)) = message {
+        centred(5, m, color);
+    }
+    if let Phase::Over { wait, .. } = g.phase {
+        let line = |label: &str, a: String, b: String| format!(" {label:<16}{a:>8}{b:>8} ");
+        let [a, b] = &g.stats;
+        let tag = |t: Option<u16>| t.map_or(String::from("-"), clock);
+        for (i, m) in [
+            line("", String::from("P1"), String::from("P2")),
+            line(
+                "LONGEST EVASION",
+                clock(a.longest_evasion),
+                clock(b.longest_evasion),
+            ),
+            line("FASTEST TAG", tag(a.fastest_tag), tag(b.fastest_tag)),
+            line(
+                "NEAR MISSES",
+                a.near_misses.to_string(),
+                b.near_misses.to_string(),
+            ),
+            line("MOVES", a.moves.to_string(), b.moves.to_string()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            centred(7 + i as i32, m, WHITE);
+        }
+        if wait == 0 {
+            centred(13, String::from(" JUMP: REMATCH "), WHITE);
+        }
     }
     out
 }
@@ -153,18 +206,31 @@ mod tests {
         }
         assert!(!h.contains("READY"));
 
+        // Last seconds, a streak and a near miss.
+        s.game.phase = Phase::Chase(60 * 60 - 200);
+        s.game.streak = 3;
+        s.near_flash = 10;
+        let texts = hud(s, Some(&Rules::MATCH), 160, COLORS);
+        assert!(texts.iter().any(|t| t.text == "0:03.3" && t.color == RED));
+        let h = all(&texts);
+        assert!(h.contains("P1 SURVIVED 3 IN A ROW") && h.contains("NEAR MISS!"));
+
         s.game.phase = Phase::Ready(70);
         s.game.last = Some(End::Tagged);
         let h = all(&hud(s, Some(&Rules::MATCH), 160, COLORS));
         assert!(h.contains("TAGGED!  READY 2"), "{h}");
 
         s.game.sudden_death = Some([None; 2]);
-        s.game.phase = Phase::Over { winner: 0 };
+        s.game.phase = Phase::Over { winner: 0, wait: 0 };
+        s.game.stats[0].fastest_tag = Some(150);
         let h = all(&hud(s, Some(&Rules::MATCH), 160, COLORS));
         assert!(
             h.contains("SUDDEN DEATH") && h.contains("P1 WINS 3-2"),
             "{h}"
         );
+        for want in ["FASTEST TAG       0:02.5       -", "JUMP: REMATCH"] {
+            assert!(h.contains(want), "{want:?} missing from {h}");
+        }
 
         // Everything fits a narrow window, inside the grid.
         for t in hud(s, Some(&Rules::MATCH), 40, COLORS) {
