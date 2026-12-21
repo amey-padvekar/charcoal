@@ -28,9 +28,11 @@ use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Button, Flow, Gamepad, Key, Keyboard, Window, WindowConfig};
 use charcoal_renderer::{Camera, Instance, Line, Look, MeshId, Renderer, Scene, Sun, Text};
 use chase::arena::{Arena, GREYBOX, TRAINING};
+use chase::cpu::Cpu;
 use chase::first_person::FirstPerson;
 use chase::mannequin;
 use chase::menu::{Command, Menu, Screen};
+use chase::nav::Nav;
 use chase::profile::{self, Profile};
 use chase::rules::{Match, Phase, Rules};
 use chase::runner::{
@@ -213,6 +215,8 @@ struct Game {
     sim: ChaseSim,
     menu: Menu,
     runner_cam: RunnerCam,
+    /// Plays runner 2 in a VS CPU match.
+    cpu: Option<Cpu>,
     /// Player 1's look, while in first person (practice only).
     first_person: Option<FirstPerson>,
     window: Option<Window>,
@@ -307,7 +311,14 @@ impl App for Game {
         match self.menu.update(&inputs, &pad_inputs, escape, start) {
             Some(Command::Quit) => return Flow::Exit,
             Some(Command::Restart) => self.sim.restart(),
-            Some(Command::Start(rules)) => {
+            Some(Command::Start(rules, difficulty)) => {
+                self.cpu = difficulty.and_then(|d| match Nav::new(&self.arena) {
+                    Ok(nav) => Some(Cpu::new(nav, d, new_seed())),
+                    Err(e) => {
+                        tracing::error!("no CPU player: {e}");
+                        None
+                    }
+                });
                 match ChaseSim::new_match(&self.arena, self.sim.tuning().clone(), new_seed(), rules)
                 {
                     Ok(sim) => {
@@ -323,7 +334,9 @@ impl App for Game {
             None => {}
         }
         for (id, f) in &pad_inputs {
-            if let Some(player) = self.menu.player(*id) {
+            // Alone against the CPU, every pad is player 1.
+            let alone = self.cpu.as_ref().map(|_| 0);
+            if let Some(player) = alone.or(self.menu.player(*id)) {
                 inputs[player] = merge(inputs[player], *f);
             }
         }
@@ -357,6 +370,9 @@ impl App for Game {
         }
         for _ in 0..if playing { ticks } else { 0 } {
             self.prev = self.sim.state.clone();
+            if let Some(cpu) = &mut self.cpu {
+                inputs[1] = cpu.input(&self.sim.state, 1);
+            }
             self.sim.step(&inputs);
             if self.sim.state.tagged && !self.prev.tagged {
                 tracing::info!(tick = self.sim.state.tick, "tag");
@@ -364,7 +380,9 @@ impl App for Game {
             let (before, now) = (&self.prev.game, &self.sim.state.game);
             log_match(before, now);
             self.runner_cam.record(&self.prev, &self.sim.state);
-            if let Some(rules) = self.sim.rules()
+            // Records are between people.
+            if self.cpu.is_none()
+                && let Some(rules) = self.sim.rules()
                 && self.profile.record(before, now, rules)
                 && let Some(saver) = &self.saver
             {
@@ -486,7 +504,7 @@ impl App for Game {
             Screen::Playing | Screen::Paused => {
                 chase::hud::hud(&self.sim.state, self.sim.rules(), cols, RUNNER_COLORS)
             }
-            Screen::Title | Screen::Controllers | Screen::Records => Vec::new(),
+            Screen::Title | Screen::Cpu | Screen::Controllers | Screen::Records => Vec::new(),
         };
         if self.sim.rules().is_none() && self.menu.screen() == Screen::Playing {
             text.push(Text {
@@ -494,6 +512,14 @@ impl App for Game {
                 row: -2,
                 text: " V: SWITCH VIEW ".into(),
                 color: [0.9, 0.9, 0.92, 1.0],
+            });
+        }
+        if let (Some(cpu), Screen::Playing) = (&self.cpu, self.menu.screen()) {
+            text.push(Text {
+                col: 1,
+                row: -2,
+                text: format!(" P2: CPU, {} ", cpu.difficulty.name()),
+                color: RUNNER_COLORS[1],
             });
         }
         text.extend(self.menu.text(cols, RUNNER_COLORS, &self.profile));
@@ -623,6 +649,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }),
         ignored: [0; 2],
         runner_cam: RunnerCam::default(),
+        cpu: None,
         first_person: None,
         window: None,
     };

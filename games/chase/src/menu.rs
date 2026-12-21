@@ -4,6 +4,7 @@
 use charcoal_core::InputFrame;
 use charcoal_renderer::Text;
 
+use crate::cpu::Difficulty;
 use crate::hud::clock;
 use crate::profile::Profile;
 use crate::rules::Rules;
@@ -12,6 +13,8 @@ use crate::runner::{CROUCH_BIT, JUMP_BIT};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Title,
+    /// Choosing how good the CPU is.
+    Cpu,
     Controllers,
     Records,
     Playing,
@@ -21,8 +24,8 @@ pub enum Screen {
 /// What the game must do after a menu choice.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
-    /// Start a new match or series.
-    Start(Rules),
+    /// Start a new match or series, against the CPU if a difficulty is given.
+    Start(Rules, Option<Difficulty>),
     /// Start the current match over.
     Restart,
     Quit,
@@ -35,7 +38,7 @@ const MODES: [(&str, Rules); 4] = [
     ("SERIES, BEST OF 5", Rules::series(5)),
 ];
 /// The title items after the modes.
-const EXTRAS: [&str; 3] = ["CONTROLLERS", "RECORDS", "QUIT"];
+const EXTRAS: [&str; 4] = ["VS CPU", "CONTROLLERS", "RECORDS", "QUIT"];
 const PAUSE: [&str; 4] = ["RESUME", "RESTART MATCH", "CONTROLLERS", "QUIT TO TITLE"];
 
 const UP: u8 = 1;
@@ -122,6 +125,7 @@ impl Menu {
 
         let items = match self.screen {
             Screen::Title => MODES.len() + EXTRAS.len(),
+            Screen::Cpu => Difficulty::ALL.len(),
             Screen::Paused => PAUSE.len(),
             Screen::Playing | Screen::Controllers | Screen::Records => 1,
         };
@@ -162,6 +166,15 @@ impl Menu {
                     self.go(self.back_to);
                 }
             }
+            Screen::Cpu => {
+                if hit(ESCAPE | BACK) {
+                    self.go(Screen::Title);
+                } else if hit(CONFIRM | START) {
+                    let difficulty = Difficulty::ALL[self.selected];
+                    self.go(Screen::Playing);
+                    return Some(Command::Start(Rules::QUICK, Some(difficulty)));
+                }
+            }
             Screen::Records => {
                 if hit(ESCAPE | START | BACK | CONFIRM) {
                     self.go(Screen::Title);
@@ -174,11 +187,12 @@ impl Menu {
                 if hit(CONFIRM | START) {
                     if let Some((_, rules)) = MODES.get(self.selected) {
                         self.go(Screen::Playing);
-                        return Some(Command::Start(*rules));
+                        return Some(Command::Start(*rules, None));
                     }
                     match self.selected - MODES.len() {
-                        0 => self.controllers(),
-                        1 => self.go(Screen::Records),
+                        0 => self.go(Screen::Cpu),
+                        1 => self.controllers(),
+                        2 => self.go(Screen::Records),
                         _ => return Some(Command::Quit),
                     }
                 }
@@ -237,6 +251,10 @@ impl Menu {
             Screen::Title => {
                 line(top, "C H A R C O A L".into(), WHITE);
                 MODES.iter().map(|m| m.0).chain(EXTRAS).collect()
+            }
+            Screen::Cpu => {
+                line(top, "VS CPU: QUICK MATCH".into(), WHITE);
+                Difficulty::ALL.iter().map(|d| d.name()).collect()
             }
             Screen::Paused => {
                 line(top, "PAUSED".into(), WHITE);
@@ -346,7 +364,10 @@ mod tests {
             for _ in 0..i {
                 assert_eq!(tap(&mut m, stick(0, -127)), None);
             }
-            assert_eq!(tap(&mut m, button(JUMP_BIT)), Some(Command::Start(*rules)));
+            assert_eq!(
+                tap(&mut m, button(JUMP_BIT)),
+                Some(Command::Start(*rules, None))
+            );
             assert_eq!(m.screen(), Screen::Playing);
         }
         // Up from the first item wraps to QUIT; Escape quits too, crouch does not.
@@ -355,6 +376,23 @@ mod tests {
         assert_eq!(tap(&mut m, button(JUMP_BIT)), Some(Command::Quit));
         assert_eq!(tap(&mut m, button(CROUCH_BIT)), None);
         assert_eq!(escape(&mut m), Some(Command::Quit));
+    }
+
+    #[test]
+    fn vs_cpu_asks_for_a_difficulty() {
+        let mut m = Menu::new(Screen::Title);
+        for _ in 0..MODES.len() {
+            tap(&mut m, stick(0, -127));
+        }
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), None);
+        assert_eq!(m.screen(), Screen::Cpu);
+        tap(&mut m, stick(0, 127));
+        let hard = Command::Start(Rules::QUICK, Some(Difficulty::Hard));
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), Some(hard));
+        assert_eq!(m.screen(), Screen::Playing);
+        m.go(Screen::Cpu);
+        assert_eq!(escape(&mut m), None);
+        assert_eq!(m.screen(), Screen::Title);
     }
 
     #[test]
