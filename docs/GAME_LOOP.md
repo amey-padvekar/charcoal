@@ -13,7 +13,7 @@ Match formats, all on the existing rules:
 
 - **Quick match:** 6 chases, up to about 6 minutes (less when tags end chases early).
 - **Standard match:** 16 chases (the spec's default), up to about 16 minutes.
-- **Series:** best of 3 or 5 matches, with a running series score between them.
+- **Series:** best of 3 or 5 quick matches, with a running series score between them.
 
 ## Loop 1: the chase (60 s)
 
@@ -57,7 +57,7 @@ Every match is already a deterministic input replay of a few kilobytes, which ma
 ## First steps
 
 1. **Done:** rematch, streaks on the HUD, near-miss feedback and the post-match summary: cheap, and they make couch play sticky now.
-2. Title screen, mode select (quick, standard, series), controller assignment and pause.
+2. **Done:** title screen, mode select (quick, standard, series), controller assignment and pause.
 3. Local profile with records and the head-to-head record.
 4. Runner cam: a perspective camera at a runner's head for replays and the post-match summary (the tag, or the last-second escape, from the evader's eyes). Render-side only: no sim or input change, so replays stay valid.
 5. First-person prototype in the training course (practice, one player), to judge the feel. It is an experiment, not a play mode: first person hides the chaser behind the evader, needs split screen for couch play, and free look needs a yaw in `InputFrame` (a replay format change). Adopting it as a mode needs its own ADR.

@@ -124,10 +124,14 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
         }
         Phase::Chase(_) => None,
     };
+    let series = format!("{}-{}", g.wins[0], g.wins[1]);
     let mut centred = |row: i32, m: String, color| {
         let col = (cols as i32 - m.chars().count() as i32) / 2;
         out.push(text(col, row, m, color));
     };
+    if rules.best_of > 1 {
+        centred(3, format!(" BEST OF {}: {series} ", rules.best_of), WHITE);
+    }
     if g.streak >= 2 && !matches!(g.phase, Phase::Over { .. }) {
         let m = format!(" {} SURVIVED {} IN A ROW ", name(evader), g.streak);
         centred(4, m, colors[usize::from(evader)]);
@@ -135,7 +139,16 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
     if let Some((m, color)) = message {
         centred(5, m, color);
     }
-    if let Phase::Over { wait, .. } = g.phase {
+    if let Phase::Over { winner, wait } = g.phase {
+        let prompt = match (rules.best_of > 1, g.series_over(rules)) {
+            (true, true) => " JUMP: NEW SERIES ",
+            (true, false) => " JUMP: NEXT MATCH ",
+            (false, _) => " JUMP: REMATCH ",
+        };
+        if rules.best_of > 1 && g.series_over(rules) {
+            let m = format!(" {} WINS THE SERIES ", name(winner));
+            centred(6, m, colors[usize::from(winner)]);
+        }
         let line = |label: &str, a: String, b: String| format!(" {label:<16}{a:>8}{b:>8} ");
         let [a, b] = &g.stats;
         let tag = |t: Option<u16>| t.map_or(String::from("-"), clock);
@@ -160,7 +173,7 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
             centred(7 + i as i32, m, WHITE);
         }
         if wait == 0 {
-            centred(13, String::from(" JUMP: REMATCH "), WHITE);
+            centred(13, String::from(prompt), WHITE);
         }
     }
     out
@@ -231,6 +244,15 @@ mod tests {
         for want in ["FASTEST TAG       0:02.5       -", "JUMP: REMATCH"] {
             assert!(h.contains(want), "{want:?} missing from {h}");
         }
+
+        // In a series: its score, and what jump does next.
+        let rules = Rules::series(3);
+        s.game.wins = [1, 1];
+        let h = all(&hud(s, Some(&rules), 160, COLORS));
+        assert!(h.contains("BEST OF 3: 1-1") && h.contains("NEXT MATCH"));
+        s.game.wins = [2, 1];
+        let h = all(&hud(s, Some(&rules), 160, COLORS));
+        assert!(h.contains("P1 WINS THE SERIES") && h.contains("NEW SERIES"));
 
         // Everything fits a narrow window, inside the grid.
         for t in hud(s, Some(&Rules::MATCH), 40, COLORS) {

@@ -10,7 +10,8 @@
 //! camera 90 degrees left or right (ADR-0002); they go through player 1's
 //! input, so replays keep them. The orbit animates on the render side only.
 //! G switches between the glyph and lit looks; F1 toggles the collider
-//! overlay. Escape quits. The simulation ticks at a fixed 60 Hz; drawing
+//! overlay. The game opens on the title screen; Escape or a pad's Start
+//! pauses, and Escape on the title quits (`chase::menu`). The simulation ticks at a fixed 60 Hz; drawing
 //! interpolates between the last two ticks. Frame rate is logged once a
 //! second; `CHARCOAL_VSYNC=0` turns vsync off to show the real frame cost.
 
@@ -27,6 +28,7 @@ use charcoal_platform::{App, Button, Flow, Gamepad, Key, Keyboard, Window, Windo
 use charcoal_renderer::{Instance, Line, Look, MeshId, Renderer, Scene, Sun};
 use chase::arena::{Arena, GREYBOX, TRAINING};
 use chase::mannequin;
+use chase::menu::{Command, Menu, Screen};
 use chase::rules::{Match, Phase, Rules};
 use chase::runner::{
     ACTION_BIT, CROUCH_BIT, JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT,
@@ -37,7 +39,14 @@ use chase::{ChaseSim, SimState};
 
 /// Hand tag volumes in the collider overlay.
 const TAG_COLOR: [f32; 4] = [1.0, 0.25, 0.3, 1.0];
-const SEED: u64 = 1;
+
+/// A new seed for each match, so launches differ. The sim only sees the
+/// seed, so replays still reproduce.
+fn new_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+}
 
 struct Layout {
     up: Key,
@@ -198,6 +207,10 @@ struct Game {
     fps: FpsCounter,
     prev: SimState,
     sim: ChaseSim,
+    menu: Menu,
+    /// Buttons still held from a menu, per player: ignored until released,
+    /// so the press that resumes the game is not also a jump.
+    ignored: [u16; 2],
 }
 
 impl App for Game {
@@ -236,9 +249,6 @@ impl App for Game {
     }
 
     fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad]) -> Flow {
-        if keys.is_down(Key::Escape) {
-            return Flow::Exit;
-        }
         let down = [keys.is_down(Key::F1), keys.is_down(Key::G)];
         let pressed = |i: usize| down[i] && !self.was_down[i];
         if pressed(0) {
@@ -271,14 +281,41 @@ impl App for Game {
         }
 
         // Input is sampled per tick, not per frame (ADR-0001 D6).
-        // The first gamepad joins player 2 (who has the smaller keyboard
-        // cluster), a second one player 1.
-        let pad = |i: usize| pads.get(i).map_or(InputFrame::default(), sample_pad);
-        let inputs = [
-            merge(sample(keys, &PLAYER_1), pad(1)),
-            merge(sample(keys, &PLAYER_2), pad(0)),
-        ];
-        for _ in 0..ticks {
+        let mut inputs = [sample(keys, &PLAYER_1), sample(keys, &PLAYER_2)];
+        let pad_inputs: Vec<_> = pads.iter().map(|p| (p.id, sample_pad(p))).collect();
+        let start = pads.iter().any(|p| p.is_down(Button::Start));
+        let escape = keys.is_down(Key::Escape);
+        match self.menu.update(&inputs, &pad_inputs, escape, start) {
+            Some(Command::Quit) => return Flow::Exit,
+            Some(Command::Restart) => self.sim.restart(),
+            Some(Command::Start(rules)) => {
+                match ChaseSim::new_match(&self.arena, self.sim.tuning().clone(), new_seed(), rules)
+                {
+                    Ok(sim) => self.sim = sim,
+                    Err(e) => {
+                        tracing::error!("cannot start the match: {e}");
+                        return Flow::Exit;
+                    }
+                }
+            }
+            None => {}
+        }
+        for (id, f) in &pad_inputs {
+            if let Some(player) = self.menu.player(*id) {
+                inputs[player] = merge(inputs[player], *f);
+            }
+        }
+        let playing = self.menu.screen() == Screen::Playing;
+        if !playing {
+            self.ignored = [u16::MAX; 2];
+            // Nothing moves, so there is nothing to interpolate.
+            self.prev = self.sim.state.clone();
+        }
+        for (f, ignored) in inputs.iter_mut().zip(&mut self.ignored) {
+            *ignored &= f.buttons;
+            f.buttons &= !*ignored;
+        }
+        for _ in 0..if playing { ticks } else { 0 } {
             self.prev = self.sim.state.clone();
             self.sim.step(&inputs);
             if self.sim.state.tagged && !self.prev.tagged {
@@ -376,8 +413,17 @@ impl App for Game {
                 lines.extend(view::cross(h, chase::tag::HAND_RADIUS, TAG_COLOR));
             }
         }
-        let (cols, _) = renderer.grid_size();
-        let text = chase::hud::hud(&self.sim.state, self.sim.rules(), cols, RUNNER_COLORS);
+        let (cols, _) = renderer.ui_size();
+        // The pause menu would cover the match summary, so it replaces it.
+        let summary = matches!(self.sim.state.game.phase, Phase::Over { .. });
+        let mut text = match self.menu.screen() {
+            Screen::Paused if summary => Vec::new(),
+            Screen::Playing | Screen::Paused => {
+                chase::hud::hud(&self.sim.state, self.sim.rules(), cols, RUNNER_COLORS)
+            }
+            Screen::Title | Screen::Controllers => Vec::new(),
+        };
+        text.extend(self.menu.text(cols, RUNNER_COLORS));
         let scene = Scene {
             text: &text,
             clear: CLEAR,
@@ -440,15 +486,15 @@ fn log_match(before: &Match, now: &Match) {
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
     // `CHARCOAL_ARENA=training` loads the M3 training course, in practice
-    // (no timer, score or out of bounds); the greybox plays a match.
+    // (no timer, score or out of bounds); the greybox opens on the title.
     let training = std::env::var("CHARCOAL_ARENA").is_ok_and(|v| v == "training");
     let arena = Arena::from_ron(if training { TRAINING } else { GREYBOX })?;
     let world = arena.world()?;
     let tuning = Tuning::from_ron(TUNING)?;
     let sim = if training {
-        ChaseSim::new(&arena, tuning, SEED)?
+        ChaseSim::new(&arena, tuning, new_seed())?
     } else {
-        ChaseSim::new_match(&arena, tuning, SEED, Rules::MATCH)?
+        ChaseSim::new_match(&arena, tuning, new_seed(), Rules::QUICK)?
     };
     // shortcut: watches the source tree's file, so hot reload works only from
     // a checkout (cargo run); a packaged build keeps the embedded tuning.
@@ -476,6 +522,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         fps: FpsCounter::default(),
         prev: sim.state.clone(),
         sim,
+        menu: Menu::new(if training {
+            Screen::Playing
+        } else {
+            Screen::Title
+        }),
+        ignored: [0; 2],
     };
     charcoal_platform::run(
         WindowConfig {

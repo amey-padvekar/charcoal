@@ -30,6 +30,15 @@ pub const UI_CHARS: &str = concat!(
     "─│┌┐└┘├┤┬┴┼═║╔╗╚╝█▀▄",
 );
 
+/// UI cell size in pixels for an output of `width` x `height`: about 32 rows
+/// whatever the resolution, so HUD text is as readable on a high-DPI display,
+/// but at least 42 columns in a narrow window. Capped so the one-row atlas
+/// stays within the 8192-pixel texture limit.
+pub fn ui_cell(width: u32, height: u32) -> (u32, u32) {
+    let w = (height / 56).min(width / 42).clamp(8, 64);
+    (w, w * 7 / 4)
+}
+
 /// One surface type of the glyph look.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlyphMaterial {
@@ -230,6 +239,17 @@ fn ink(bitmap: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_text_scales_with_the_output() {
+        assert_eq!(ui_cell(1280, 800), (14, 24));
+        assert_eq!(ui_cell(2560, 1600), (28, 49));
+        // Narrow and tiny windows, and the atlas limit at 8K and beyond.
+        assert!(840 / ui_cell(840, 1600).0 >= 42);
+        assert_eq!(ui_cell(0, 0), (8, 14));
+        let (w, _) = ui_cell(20_000, 20_000);
+        assert!(UI_CHARS.chars().count() as u32 * w <= 8192);
+    }
 
     fn atlas() -> Atlas {
         Atlas::new(

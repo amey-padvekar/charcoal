@@ -314,9 +314,10 @@ impl<W: RenderTarget> Renderer<W> {
         self.gpu.add_mesh(mesh)
     }
 
-    /// Columns and rows of the cell grid that [`Text`] positions refer to.
-    pub fn grid_size(&self) -> (u32, u32) {
-        self.gpu.grid_size()
+    /// Columns and rows of the UI cells that [`Text`] positions refer to.
+    /// UI cells scale with the output, unlike the glyph look's.
+    pub fn ui_size(&self) -> (u32, u32) {
+        self.gpu.ui_size()
     }
 
     /// Vsync is on by default. Off, frames present as fast as they render,

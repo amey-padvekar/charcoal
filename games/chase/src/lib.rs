@@ -9,6 +9,7 @@
 pub mod arena;
 pub mod hud;
 pub mod mannequin;
+pub mod menu;
 pub mod rules;
 pub mod runner;
 pub mod tag;
@@ -130,10 +131,18 @@ impl ChaseSim {
         s.near_flash = 0;
     }
 
-    /// Starts a match over with the same rules: a new coin toss, a clean score.
+    /// Starts the match over (the series score stays), or resets practice.
+    pub fn restart(&mut self) {
+        match self.rules {
+            Some(rules) => self.rematch(&rules),
+            None => self.reset_runners(),
+        }
+    }
+
+    /// The next match under the same rules: a new coin toss, a clean score.
     fn rematch(&mut self, rules: &Rules) {
         let chaser = (self.state.rng.next_u32() & 1) as u8;
-        self.state.game = Match::new(chaser, rules);
+        self.state.game = self.state.game.next(chaser, rules);
         self.reset_runners();
     }
 }
@@ -316,6 +325,8 @@ impl Simulation for ChaseSim {
         c.write_u32(sd[1]);
         c.write_u8(g.last.map_or(0, |e| e as u8 + 1));
         c.write_u8(g.streak);
+        c.write_u8(g.wins[0]);
+        c.write_u8(g.wins[1]);
         for st in &g.stats {
             c.write_u32(u32::from(st.longest_evasion));
             c.write_u32(st.fastest_tag.map_or(u32::MAX, u32::from));

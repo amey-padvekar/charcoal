@@ -24,6 +24,7 @@ const RULES: Rules = Rules {
     chases: 4,
     chase_ticks: 150,
     ready_ticks: 20,
+    best_of: 1,
 };
 
 /// What the bot does in each chase, in order (sudden death included).

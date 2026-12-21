@@ -66,6 +66,8 @@ impl Button {
 /// One gamepad's state this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Gamepad {
+    /// Stays the same while the pad is connected, whatever other pads do.
+    pub id: usize,
     /// Left stick, each axis -1..1, +y up; small values are already zero.
     pub stick: [f32; 2],
     down: u16,
@@ -75,6 +77,7 @@ impl Gamepad {
     /// A pad state, for tests and replays of pad input.
     pub fn new(stick: [f32; 2], down: &[Button]) -> Self {
         Gamepad {
+            id: 0,
             stick,
             down: down.iter().fold(0, |d, b| d | b.bit()),
         }
@@ -139,13 +142,14 @@ impl Pads {
             }
         }
         self.now.clear();
-        for (_, pad) in g.gamepads() {
+        for (id, pad) in g.gamepads() {
             let axis = |a| pad.value(a);
             let down = Button::ALL
                 .iter()
                 .filter(|b| pad.is_pressed(b.gilrs()))
                 .fold(0, |d, b| d | b.bit());
             self.now.push(Gamepad {
+                id: id.into(),
                 stick: dead_zone([axis(gilrs::Axis::LeftStickX), axis(gilrs::Axis::LeftStickY)]),
                 down,
             });

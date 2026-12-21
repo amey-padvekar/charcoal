@@ -18,6 +18,9 @@ pub struct Rules {
     pub chase_ticks: u16,
     /// Frozen at the spawns before each chase.
     pub ready_ticks: u16,
+    /// Matches in the series; the first to win more than half takes it. 1
+    /// for a single match.
+    pub best_of: u8,
 }
 
 impl Rules {
@@ -26,7 +29,21 @@ impl Rules {
         chases: 16,
         chase_ticks: 60 * 60,
         ready_ticks: 2 * 60,
+        best_of: 1,
     };
+    /// 6 chases: the quick couch match.
+    pub const QUICK: Rules = Rules {
+        chases: 6,
+        ..Rules::MATCH
+    };
+
+    /// A series of quick matches.
+    pub const fn series(best_of: u8) -> Rules {
+        Rules {
+            best_of,
+            ..Rules::QUICK
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +97,8 @@ pub struct Match {
     /// Chases the current evader has won in a row (not in sudden death).
     pub streak: u8,
     pub stats: [Stats; 2],
+    /// Matches won in the series, this one included once it is over.
+    pub wins: [u8; 2],
 }
 
 impl Match {
@@ -93,7 +112,33 @@ impl Match {
             last: None,
             streak: 0,
             stats: [Stats::default(); 2],
+            wins: [0; 2],
         }
+    }
+
+    /// The match after this one: same series, or a new one if it is decided.
+    pub fn next(&self, chaser: u8, rules: &Rules) -> Self {
+        let wins = if self.series_over(rules) {
+            [0; 2]
+        } else {
+            self.wins
+        };
+        Match {
+            wins,
+            ..Match::new(chaser, rules)
+        }
+    }
+
+    pub fn series_over(&self, rules: &Rules) -> bool {
+        self.wins.iter().any(|w| w * 2 > rules.best_of)
+    }
+
+    fn win(&mut self, winner: u8) {
+        self.wins[usize::from(winner)] += 1;
+        self.phase = Phase::Over {
+            winner,
+            wait: REMATCH_WAIT,
+        };
     }
 
     pub fn evader(&self) -> u8 {
@@ -143,10 +188,7 @@ impl Match {
             self.sudden_death = Some(sd);
             match sd {
                 [Some(a), Some(b)] if a != b => {
-                    self.phase = Phase::Over {
-                        winner: u8::from(b > a),
-                        wait: REMATCH_WAIT,
-                    };
+                    self.win(u8::from(b > a));
                     return;
                 }
                 // Equal: both evade once more, in the same order.
@@ -165,10 +207,7 @@ impl Match {
             }
             if self.played >= rules.chases {
                 if self.score[0] != self.score[1] {
-                    self.phase = Phase::Over {
-                        winner: u8::from(self.score[1] > self.score[0]),
-                        wait: REMATCH_WAIT,
-                    };
+                    self.win(u8::from(self.score[1] > self.score[0]));
                     return;
                 }
                 self.sudden_death = Some([None; 2]);
@@ -187,6 +226,7 @@ mod tests {
         chases: 4,
         chase_ticks: 10,
         ready_ticks: 3,
+        best_of: 1,
     };
 
     /// Runs the ready wait and `t` chase ticks; then ends the chase `how`
@@ -232,6 +272,28 @@ mod tests {
         m.tick(&SHORT);
         m.end(End::Tagged, &SHORT);
         assert_eq!((m.score, m.played), ([0, 2], 4));
+    }
+
+    #[test]
+    fn a_series_carries_wins_until_it_is_decided() {
+        let rules = Rules {
+            best_of: 3,
+            ..SHORT
+        };
+        let mut m = Match::new(0, &rules);
+        for wins in 1..=2 {
+            // Runner 1 survives everything.
+            for _ in 0..rules.chases {
+                play(&mut m, SHORT.chase_ticks, None);
+            }
+            assert_eq!(m.wins, [0, wins]);
+            assert_eq!(m.series_over(&rules), wins == 2);
+            if wins == 1 {
+                m = m.next(0, &rules);
+                assert_eq!((m.score, m.wins), ([0, 0], [0, 1]));
+            }
+        }
+        assert_eq!(m.next(1, &rules).wins, [0, 0], "a new series");
     }
 
     #[test]

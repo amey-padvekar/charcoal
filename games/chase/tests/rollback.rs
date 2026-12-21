@@ -21,6 +21,7 @@ const RULES: Rules = Rules {
     chases: 200,
     chase_ticks: 240,
     ready_ticks: 10,
+    best_of: 1,
 };
 
 fn tuning() -> Tuning {

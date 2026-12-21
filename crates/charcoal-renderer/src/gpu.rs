@@ -74,8 +74,10 @@ struct UiGlobals {
 /// Background behind HUD text: darker than any arena colour, so text reads.
 const UI_BG: [f32; 4] = [0.004, 0.005, 0.01, 1.0];
 
-/// HUD cells, one texel per grid cell, rebuilt with the grid.
+/// HUD cells, one texel per UI cell, rebuilt when the output size changes.
 struct UiTarget {
+    cols: u32,
+    rows: u32,
     cells: wgpu::Texture,
     bind: wgpu::BindGroup,
 }
@@ -86,9 +88,12 @@ impl UiTarget {
         layout: &wgpu::BindGroupLayout,
         globals: &wgpu::Buffer,
         atlas: &wgpu::TextureView,
-        cols: u32,
-        rows: u32,
+        (cell_w, cell_h): (u32, u32),
+        width: u32,
+        height: u32,
     ) -> Self {
+        let cols = width.div_ceil(cell_w).max(1);
+        let rows = height.div_ceil(cell_h).max(1);
         let cells = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hud cells"),
             size: wgpu::Extent3d {
@@ -114,7 +119,12 @@ impl UiTarget {
                 wgpu::BindingResource::TextureView(atlas),
             ],
         );
-        Self { cells, bind }
+        Self {
+            cols,
+            rows,
+            cells,
+            bind,
+        }
     }
 }
 
@@ -165,6 +175,8 @@ pub(crate) struct Gpu {
     grid: Grid,
     ui_pipeline: wgpu::RenderPipeline,
     ui_globals: wgpu::Buffer,
+    /// UI cell size in pixels; `ui_atlas` is drawn at this size.
+    ui_cell: (u32, u32),
     ui_atlas: wgpu::TextureView,
     ui: UiTarget,
 }
@@ -297,18 +309,21 @@ impl Gpu {
         );
         let ui_shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
         let ui_pipeline = fullscreen_pipeline(&device, &ui_shader, &glyph_layout, format, "ui");
-        let ui_atlas = atlas_texture(&device, &queue, &Atlas::ui(CELL_W, CELL_H));
+        let ui_cell = glyph::ui_cell(width, height);
+        let ui_atlas = atlas_texture(&device, &queue, &Atlas::ui(ui_cell.0, ui_cell.1));
         let ui = UiTarget::new(
             &device,
             &glyph_layout,
             &ui_globals,
             &ui_atlas,
-            grid.cols,
-            grid.rows,
+            ui_cell,
+            width,
+            height,
         );
         Self {
             ui_pipeline,
             ui_globals,
+            ui_cell,
             ui_atlas,
             ui,
             depth: depth_view(&device, width, height, false),
@@ -348,6 +363,10 @@ impl Gpu {
         (self.grid.cols, self.grid.rows)
     }
 
+    pub fn ui_size(&self) -> (u32, u32) {
+        (self.ui.cols, self.ui.rows)
+    }
+
     pub fn add_mesh(&mut self, mesh: &MeshData) -> MeshId {
         let vertices =
             vertex_buffer::<Vertex>(&self.device, "mesh vertices", mesh.vertices.len().max(1));
@@ -376,13 +395,20 @@ impl Gpu {
             width,
             height,
         );
+        let ui_cell = glyph::ui_cell(width, height);
+        if ui_cell != self.ui_cell {
+            self.ui_cell = ui_cell;
+            let atlas = Atlas::ui(ui_cell.0, ui_cell.1);
+            self.ui_atlas = atlas_texture(&self.device, &self.queue, &atlas);
+        }
         self.ui = UiTarget::new(
             &self.device,
             &self.glyph_layout,
             &self.ui_globals,
             &self.ui_atlas,
-            self.grid.cols,
-            self.grid.rows,
+            ui_cell,
+            width,
+            height,
         );
     }
 
@@ -527,12 +553,12 @@ impl Gpu {
             pass.draw(0..line_vertices.len() as u32, 0..1);
         }
         if !scene.text.is_empty() {
-            let (cols, rows) = (self.grid.cols, self.grid.rows);
+            let (cols, rows) = self.ui_size();
             self.queue.write_buffer(
                 &self.ui_globals,
                 0,
                 bytemuck::bytes_of(&UiGlobals {
-                    grid: [cols, rows, CELL_W, CELL_H],
+                    grid: [cols, rows, self.ui_cell.0, self.ui_cell.1],
                     bg: UI_BG,
                 }),
             );
