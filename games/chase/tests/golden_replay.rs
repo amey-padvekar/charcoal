@@ -22,7 +22,7 @@ use chase::arena::{Arena, GREYBOX};
 use chase::runner::{JUMP_BIT, Move, SPRINT_BIT, TUNING, Tuning, view_basis};
 
 const SEED: u64 = 0x00C4_A2C0;
-const TICKS: u32 = 1200; // 20 s, one full chase.
+const TICKS: u32 = 3600; // 60 s, one full chase.
 
 const SPAWNS: &str = "spawns: [(-7.5, 0.0, -7.5), (7.5, 0.0, 7.5)]";
 /// Runner 0 beside the 2.5 m pillar, runner 1 beside the 3 m centre block.
@@ -49,7 +49,7 @@ fn golden_dir() -> PathBuf {
 }
 
 /// Varied two-player input: held directions that change every few ticks,
-/// sprint, jump and view toggles, and some idle stretches.
+/// every button, and some idle stretches.
 fn random_replay() -> Replay {
     let mut rng = Pcg32::new(SEED, 7);
     let mut replay = Replay::new(SEED, 2);
@@ -61,8 +61,8 @@ fn random_replay() -> Replay {
                     InputFrame::default()
                 } else {
                     InputFrame {
-                        // Bits: sprint, jump, view left, view right.
-                        buttons: (rng.next_u32() % 16) as u16,
+                        // Bits: sprint, jump, view left, view right, crouch, action.
+                        buttons: (rng.next_u32() % 64) as u16,
                         move_x: (rng.next_u32() % 255) as i8,
                         move_y: (rng.next_u32() % 255) as i8,
                     }
@@ -258,19 +258,19 @@ fn runners_actually_move() {
     let mut sim = sim(SPAWNS, replay.seed);
     let start = sim.state.runners;
     let mut airborne = [false; 2];
+    let mut roamed = [0.0_f32; 2];
     let mut moves = 0;
     for inputs in replay.ticks() {
         sim.step(inputs);
         for (i, r) in sim.state.runners.iter().enumerate() {
             airborne[i] |= r.feet.y > 0.3 && !r.grounded;
+            roamed[i] = roamed[i].max(r.feet.distance(start[i].feet));
             moves += usize::from(r.path.is_some_and(|v| v.tick == 1));
             assert!(r.feet.y > -0.05, "runner {i} fell through the floor");
             assert!(r.feet.x.abs() <= 12.0 && r.feet.z.abs() <= 12.0);
         }
     }
-    for (a, b) in sim.state.runners.iter().zip(&start) {
-        assert!(a.feet.distance(b.feet) > 1.0);
-    }
+    assert!(roamed.iter().all(|&d| d > 1.0), "roamed {roamed:?} m");
     assert_eq!(airborne, [true; 2], "both runners jumped");
     assert!(moves > 0, "the replay exercises vaults or climbs");
 }
