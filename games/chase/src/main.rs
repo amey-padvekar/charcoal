@@ -2,10 +2,10 @@
 //! controller in the greybox arena under the isometric camera. Movement is
 //! camera-relative: up runs away from the camera.
 //!
-//! Walking is the default; holding sprint runs (docs/MOVES.md). Player 1:
-//! WASD, Left Shift sprint, Space jump (tap hops, hold jumps fully), C crouch,
+//! Running is the default; holding walk is slower (docs/MOVES.md). Player 1:
+//! WASD, Left Shift walk, Space jump (tap hops, hold jumps fully), C crouch,
 //! F action. Player 2: arrows, Right Shift, Enter, Right Ctrl, Right Alt.
-//! Crouch held crouches, pressed at sprint speed slides; the action button
+//! Crouch held crouches, pressed while running slides; the action button
 //! jukes for the evader and lunges for the chaser. Q and E orbit the shared
 //! camera 90 degrees left or right (ADR-0002); they go through player 1's
 //! input, so replays keep them. The orbit animates on the render side only.
@@ -61,7 +61,7 @@ struct Layout {
     down: Key,
     left: Key,
     right: Key,
-    sprint: Key,
+    walk: Key,
     jump: Key,
     crouch: Key,
     action: Key,
@@ -74,7 +74,7 @@ const PLAYER_1: Layout = Layout {
     down: Key::S,
     left: Key::A,
     right: Key::D,
-    sprint: Key::ShiftLeft,
+    walk: Key::ShiftLeft,
     jump: Key::Space,
     crouch: Key::C,
     action: Key::F,
@@ -86,16 +86,19 @@ const PLAYER_2: Layout = Layout {
     down: Key::Down,
     left: Key::Left,
     right: Key::Right,
-    sprint: Key::ShiftRight,
+    walk: Key::ShiftRight,
     jump: Key::Enter,
     crouch: Key::ControlRight,
     action: Key::AltRight,
     view: None,
 };
 
+/// Stick travel from which a push runs instead of walking.
+const RUN_STICK: f32 = 0.75;
+
 /// Gamepad controls (docs/MOVES.md): left stick or d-pad moves, South
-/// (A / Cross) jumps, East crouches, West is the action, either trigger
-/// sprints, the shoulder buttons orbit the camera.
+/// (A / Cross) jumps, East crouches, West is the action, the
+/// shoulder buttons orbit the camera. Pushing the stick lightly walks.
 fn sample_pad(p: &Gamepad) -> InputFrame {
     let bit = |b: Button, bit: u16| if p.is_down(b) { bit } else { 0 };
     let dpad =
@@ -106,12 +109,12 @@ fn sample_pad(p: &Gamepad) -> InputFrame {
         y = dpad(Button::DPadDown, Button::DPadUp);
     }
     let axis = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
+    let run = x * x + y * y >= RUN_STICK * RUN_STICK;
     InputFrame {
         buttons: bit(Button::South, JUMP_BIT)
             | bit(Button::East, CROUCH_BIT)
             | bit(Button::West, ACTION_BIT)
-            | bit(Button::LeftTrigger, SPRINT_BIT)
-            | bit(Button::RightTrigger, SPRINT_BIT)
+            | if run { SPRINT_BIT } else { 0 }
             | bit(Button::LeftShoulder, VIEW_LEFT_BIT)
             | bit(Button::RightShoulder, VIEW_RIGHT_BIT),
         move_x: axis(x),
@@ -120,12 +123,12 @@ fn sample_pad(p: &Gamepad) -> InputFrame {
 }
 
 /// One player on a keyboard layout and a gamepad at once: buttons from
-/// either, and the stronger of the two moves.
+/// either, and the stronger of the two moves, which says whether to run.
 fn merge(a: InputFrame, b: InputFrame) -> InputFrame {
     let len = |f: &InputFrame| i32::from(f.move_x).pow(2) + i32::from(f.move_y).pow(2);
     let moves = if len(&b) > len(&a) { b } else { a };
     InputFrame {
-        buttons: a.buttons | b.buttons,
+        buttons: (a.buttons | b.buttons) & !SPRINT_BIT | moves.buttons & SPRINT_BIT,
         ..moves
     }
 }
@@ -133,16 +136,18 @@ fn merge(a: InputFrame, b: InputFrame) -> InputFrame {
 fn sample(keys: &Keyboard, l: &Layout) -> InputFrame {
     let axis = |neg: Key, pos: Key| (keys.is_down(pos) as i8 - keys.is_down(neg) as i8) * 127;
     let bit = |key: Key, bit: u16| if keys.is_down(key) { bit } else { 0 };
+    let (move_x, move_y) = (axis(l.left, l.right), axis(l.down, l.up));
+    let run = (move_x, move_y) != (0, 0) && !keys.is_down(l.walk);
     InputFrame {
-        buttons: bit(l.sprint, SPRINT_BIT)
+        buttons: if run { SPRINT_BIT } else { 0 }
             | bit(l.jump, JUMP_BIT)
             | bit(l.crouch, CROUCH_BIT)
             | bit(l.action, ACTION_BIT)
             | l.view.map_or(0, |(left, right)| {
                 bit(left, VIEW_LEFT_BIT) | bit(right, VIEW_RIGHT_BIT)
             }),
-        move_x: axis(l.left, l.right),
-        move_y: axis(l.down, l.up),
+        move_x,
+        move_y,
     }
 }
 
@@ -720,18 +725,19 @@ mod tests {
 
     #[test]
     fn gamepad_maps_to_input() {
-        let f = sample_pad(&Gamepad::new(
-            [1.0, -0.5],
-            &[Button::South, Button::RightTrigger],
-        ));
+        let f = sample_pad(&Gamepad::new([1.0, -0.5], &[Button::South]));
         assert_eq!((f.move_x, f.move_y), (127, -64));
         assert_eq!(f.buttons, JUMP_BIT | SPRINT_BIT);
-        // The d-pad moves when the stick is centred; shoulders orbit.
+        // A light push walks.
+        let f = sample_pad(&Gamepad::new([0.4, 0.4], &[]));
+        assert_eq!(f.buttons, 0);
+        // The d-pad runs when the stick is centred; shoulders orbit.
         let f = sample_pad(&Gamepad::new(
             [0.0; 2],
             &[Button::DPadUp, Button::LeftShoulder],
         ));
-        assert_eq!((f.move_x, f.move_y, f.buttons), (0, 127, VIEW_LEFT_BIT));
+        assert_eq!((f.move_x, f.move_y), (0, 127));
+        assert_eq!(f.buttons, VIEW_LEFT_BIT | SPRINT_BIT);
         // East crouches, West is the role's action.
         let f = sample_pad(&Gamepad::new([0.0; 2], &[Button::East, Button::West]));
         assert_eq!(f.buttons, CROUCH_BIT | ACTION_BIT);
@@ -755,5 +761,8 @@ mod tests {
             (SPRINT_BIT | JUMP_BIT, 127, 0)
         );
         assert_eq!(merge(InputFrame::default(), pad).move_y, -40);
+        // Whichever moves decides between running and walking.
+        let nudge = InputFrame { move_x: 20, ..keys };
+        assert_eq!(merge(nudge, pad).buttons, JUMP_BIT);
     }
 }

@@ -347,6 +347,30 @@ pub fn wish_direction(input: &InputFrame, view: u8) -> Vec3 {
     (right * x + away * y).clamp_length_max(1.0)
 }
 
+/// A grounded runner pushing slantwise into a wall runs along it at full
+/// speed. The walls stand diagonally on screen, so one key follows them.
+fn follow_wall(r: &Runner, wish: Vec3, world: &StaticWorld) -> Vec3 {
+    /// How near the wall has to be, in metres.
+    const NEAR: f32 = 0.1;
+    let len = wish.length();
+    if len < 0.1 {
+        return wish;
+    }
+    let (body, center) = body(r);
+    let n = match world.sweep_capsule(body, r.feet + Vec3::Y * center, wish / len * NEAR) {
+        Some(hit) if hit.normal.y.abs() < 0.3 => {
+            Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize()
+        }
+        _ => return wish,
+    };
+    let along = wish - n * wish.dot(n).min(0.0);
+    // Pushing nearly straight in (within 30 degrees) means stop, not follow.
+    if along.length() < 0.5 * len {
+        return wish;
+    }
+    along.normalize() * len
+}
+
 /// Advance one runner by one tick. `chasing` picks the action button's
 /// move: lunge for the chaser, juke for the evader.
 pub fn step(
@@ -516,7 +540,11 @@ pub fn step(
         let speed = flat.length();
         flat * ((speed - t.slide_decel * DT).max(0.0) / speed)
     } else {
-        let target = wish * top;
+        let target = if r.grounded {
+            follow_wall(r, wish, world) * top
+        } else {
+            wish * top
+        };
         let accel = if !r.grounded {
             t.air_accel
         } else if wish.length_squared() < 0.01 || target.dot(flat) < 0.0 {
@@ -1326,6 +1354,19 @@ mod tests {
         rig.run((Vec3::X + Vec3::Z).normalize(), 0, 20);
         assert!((rig.runner.feet.z - face).abs() < 0.03);
         assert!(rig.runner.feet.x > 0.5, "{:?}", rig.runner.feet);
+    }
+
+    #[test]
+    fn one_key_follows_a_diagonal_wall_at_full_speed() {
+        let mut rig = Rig::at(Vec3::new(-0.9, 0.0, -1.35));
+        rig.run((Vec3::X + Vec3::Z).normalize(), SPRINT_BIT, 15);
+        let v = rig.runner.velocity;
+        assert!(v.x > 0.98 * rig.tuning.sprint_speed, "{v:?}");
+        // Pushing nearly straight in does not run off sideways.
+        let mut rig = Rig::at(Vec3::new(0.0, 0.0, -1.35));
+        rig.run(Vec3::new(0.2, 0.0, 1.0).normalize(), SPRINT_BIT, 15);
+        let v = rig.runner.velocity;
+        assert!(v.x < 0.3 * rig.tuning.sprint_speed, "{v:?}");
     }
 
     #[test]

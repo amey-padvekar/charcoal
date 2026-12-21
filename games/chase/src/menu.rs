@@ -31,6 +31,18 @@ pub enum Command {
     Quit,
 }
 
+/// The controls (`main.rs` maps them), shown before a CPU match, on pause and
+/// on the controllers screen.
+const KEYS: [&str; 7] = [
+    "            P1       P2       PAD   ",
+    "RUN         WASD     ARROWS   STICK ",
+    "WALK        L SHIFT  R SHIFT  LIGHT ",
+    "JUMP        SPACE    ENTER    SOUTH ",
+    "DUCK/SLIDE  C        R CTRL   EAST  ",
+    "DIVE/DODGE  F        R ALT    WEST  ",
+    "TURN VIEW   Q E      -        L1 R1 ",
+];
+
 const MODES: [(&str, Rules); 4] = [
     ("QUICK MATCH", Rules::QUICK),
     ("STANDARD MATCH", Rules::MATCH),
@@ -306,6 +318,9 @@ impl Menu {
                 };
                 line(last, help.into(), DIM);
                 line(last + 1, "JUMP: BACK".into(), DIM);
+                for (i, row) in KEYS.iter().enumerate() {
+                    line(last + 3 + i as i32, (*row).into(), WHITE);
+                }
                 return out;
             }
         };
@@ -317,6 +332,11 @@ impl Menu {
                 format!("  {item:<17}  ")
             };
             line(top + 2 + i as i32, s, if on { WHITE } else { DIM });
+        }
+        if matches!(self.screen, Screen::Cpu | Screen::Paused) {
+            for (i, row) in KEYS.iter().enumerate() {
+                line(top + 4 + (list.len() + i) as i32, (*row).into(), WHITE);
+            }
         }
         out
     }

@@ -8,18 +8,19 @@ Every move a runner has, plans to have, or might get, with its controls, its ris
 
 ## Controls
 
-Decided with the project owner (2026-12-20): walk is the default and sprint is held. One action button does different things by role.
+Decided with the project owner: running is the default and walking is held (2026-12-21, after a playtest; the reverse of the 2026-12-20 choice). One action button does different things by role.
 
 | Action | Gamepad | Keyboard P1 | Keyboard P2 |
 | --- | --- | --- | --- |
 | Move | Left stick (or d-pad) | WASD | Arrows |
-| Sprint (hold) | Right or left trigger | Left Shift | Right Shift |
+| Walk (hold) | Push the stick lightly | Left Shift | Right Shift |
 | Jump (tap: hop, hold: full jump) | South (A / Cross) | Space | Enter |
 | Crouch / slide / roll | East (B / Circle) | C | Right Ctrl |
 | Action: juke (evader), lunge (chaser) | West (X / Square) | F | Right Alt |
 | Orbit camera | Shoulders | Q / E | none |
 
-- **Walk by default:** the stick or keys walk. A pad stick also scales speed below full tilt. Holding sprint runs at full speed.
+- **Run by default:** the keys, the d-pad and a full stick push run at full speed. In the sim running is still the sprint bit, so replays keep their meaning.
+- **Following walls:** pushing slantwise into a wall runs along it at full speed, so one key follows the diagonal walls.
 - **Two players on one keyboard** run into keyboard ghosting: many keyboards cannot register several held keys at once. Gamepads are the main couch setup and the keyboard is the fallback.
 
 ## Status
@@ -32,8 +33,8 @@ Decided with the project owner (2026-12-20): walk is the default and sprint is h
 
 | Move | Status | How it works | Cost / counter |
 | --- | --- | --- | --- |
-| Walk | Have (default) | Default speed, about 3.5 m/s. Precise for ledges and positioning | Slow: only for setting up |
-| Sprint | Have (held) | Full speed, 7.5 m/s. Needed for wall-runs and long jumps | Wide turns at speed |
+| Walk | Have (held) | About 3.5 m/s. Precise for ledges and positioning | Slow: only for setting up |
+| Sprint | Have (default) | Full speed, 7.5 m/s. Needed for wall-runs and long jumps | Wide turns at speed |
 | Sharp turn / brake | Have | Hard braking on reversal makes direction changes quick | Speed is lost on the turn |
 | Crouch | Have | Hold crouch: body about 1 m tall, slow, fits under low gaps. Cannot stand under a ceiling | Slow and low: caught in the open |
 | Slide | Have | Crouch while sprinting: keeps speed, then slows over about 0.6 s, low body, passes under bars | Locked direction: its end is readable |
