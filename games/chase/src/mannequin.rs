@@ -153,6 +153,26 @@ pub fn pose(r: &Runner, phase: f32, t: &Tuning) -> Pose {
                     ..Pose::default()
                 };
             }
+            // Tucked low through the roll.
+            ActionKind::Roll => {
+                return Pose {
+                    lean: 1.4,
+                    arms: [[1.6, 1.4]; 2],
+                    legs: [[1.9, 2.4], [1.7, 2.4]],
+                    drop: 0.55,
+                    ..Pose::default()
+                };
+            }
+            // Staggering, arms out for balance.
+            ActionKind::Stumble => {
+                return Pose {
+                    lean: 0.6,
+                    arms: [[1.5, 0.2], [-0.6, 0.3]],
+                    legs: [[0.9, 1.4], [-0.2, 0.6]],
+                    drop: 0.2,
+                    ..Pose::default()
+                };
+            }
             // Leaning into the side step.
             ActionKind::Juke => {
                 let mut p = run_cycle(phase, k);

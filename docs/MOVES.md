@@ -45,7 +45,7 @@ Decided with the project owner (2026-12-20): walk is the default and sprint is h
 | Jump | Have | Coyote time and input buffering | Committed once airborne |
 | Run jump | Have, tuned in moveset 2 | A sprint jump carries speed: longer and flatter | More committed than a hop |
 | Variable jump | Have | A tap gives a short hop, holding gives a full jump | None: control quality |
-| Landing roll | Moveset 2 | Crouch just before landing from a big drop keeps speed. Missing it gives a short stumble | Timing skill |
+| Landing roll | Have | Crouch just before landing from a big drop keeps speed. Missing it gives a short stumble | Timing skill |
 | Precision landing | Suggested | Landing on a narrow top (a rail or wall edge) without overshooting: air control and a small sticky edge assist | Slower approach |
 
 ## Vaults, climbs and walls
@@ -98,7 +98,7 @@ Each new move gets a training-course station and a check in the course bot test,
 1. **Controls rework (done):** walk as default, sprint held, the crouch and action buttons mapped (no effect yet), variable jump.
 2. **Crouch and slide (done),** with a 1.0 m body capsule (also the tag body), a headroom check before standing or jumping, and a low bar station on the training course.
 3. **Juke and lunge (done)** on the action button by role. Juke: about 1 m sideways in 8 ticks, keeping the run, 1 s cooldown. Lunge: a 9 m/s dive with the arms out (hands about 1 m ahead), then 0.67 s down after landing and a 0.5 s cooldown.
-4. **Landing roll and stumble.**
+4. **Landing roll and stumble (done).** Landing faster than 8 m/s (a drop of about 1.3 m) rolls if crouch was pressed in the last 8 ticks: speed kept, low, and a jump comes straight out of it. Otherwise a 20-tick stumble at crouch speed, with no jump.
 5. **Arena pieces** (bars, gaps), training stations and bot checks for each move.
 6. **Suggested moves,** best first: corner pivot and pole swing, then kong vault, wall-run up, tic-tac, stutter step, ledge shimmy, quick 180, cut-off burst, drop to hang, precision landing, underbar.
 

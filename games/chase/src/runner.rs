@@ -105,6 +105,12 @@ pub struct Tuning {
     pub lunge_up_speed: f32,
     pub lunge_recover_ticks: u8,
     pub lunge_cooldown_ticks: u8,
+    /// Landing faster than this (m/s down) is a big drop: roll or stumble.
+    pub roll_min_fall_speed: f32,
+    /// A crouch press this close before landing rolls.
+    pub roll_window_ticks: u8,
+    pub roll_ticks: u8,
+    pub stumble_ticks: u8,
     pub vault_speed: f32,
     pub vault_rise_speed: f32,
     pub vault_clearance: f32,
@@ -172,6 +178,7 @@ impl Tuning {
             ("juke_speed", t.juke_speed),
             ("lunge_speed", t.lunge_speed),
             ("lunge_up_speed", t.lunge_up_speed),
+            ("roll_min_fall_speed", t.roll_min_fall_speed),
             ("vault_speed", t.vault_speed),
             ("vault_rise_speed", t.vault_rise_speed),
             ("vault_clearance", t.vault_clearance),
@@ -226,6 +233,8 @@ pub struct Runner {
     pub action_held: bool,
     /// Ticks until the action can be used again.
     pub action_cooldown: u8,
+    /// Ticks left in which a landing rolls (crouch pressed in the air).
+    pub roll_buffer: u8,
     /// Vault or climb in progress, if any.
     pub path: Option<PathMove>,
     /// Hanging from a ledge, if so.
@@ -276,6 +285,10 @@ pub enum ActionKind {
     Lunge,
     /// Down after a lunge, getting up.
     Recover,
+    /// Rolling out of a big drop (crouch pressed just before landing): keeps speed.
+    Roll,
+    /// Landed a big drop without rolling: slowed for a moment.
+    Stumble,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +373,10 @@ pub fn step(
     let action_pressed = action_down && !r.action_held;
     r.action_held = action_down;
     r.action_cooldown = r.action_cooldown.saturating_sub(1);
+    r.roll_buffer = r.roll_buffer.saturating_sub(1);
+    if crouch_pressed && !r.grounded {
+        r.roll_buffer = t.roll_window_ticks;
+    }
     if r.grounded {
         r.coyote = t.coyote_ticks;
     } else {
@@ -490,8 +507,9 @@ pub fn step(
     } else if let Some(a) = r.action {
         // Juke and lunge carry their burst; recovery brakes to a stop.
         match a.kind {
-            ActionKind::Juke | ActionKind::Lunge => flat,
+            ActionKind::Juke | ActionKind::Lunge | ActionKind::Roll => flat,
             ActionKind::Recover => move_toward(flat, Vec3::ZERO, t.ground_brake * DT),
+            ActionKind::Stumble => move_toward(flat, wish * t.crouch_speed, t.ground_brake * DT),
         }
     } else if r.slide_ticks > 0 {
         // Locked to its direction, slowing down.
@@ -512,7 +530,13 @@ pub fn step(
     r.velocity.x = flat.x;
     r.velocity.z = flat.z;
 
-    let diving = r.action.is_some_and(|a| a.kind != ActionKind::Juke);
+    // A roll can jump straight out; a lunge, its recovery and a stumble can't.
+    let diving = r.action.is_some_and(|a| {
+        matches!(
+            a.kind,
+            ActionKind::Lunge | ActionKind::Recover | ActionKind::Stumble
+        )
+    });
     let jumped = !kicked
         && !diving
         && r.jump_buffer > 0
@@ -534,9 +558,12 @@ pub fn step(
         r.coyote = 0;
         r.grounded = false;
         r.jump_rising = true;
-        // Jumping stands up, out of a crouch or a slide.
+        // Jumping stands up, out of a crouch, a slide or a roll.
         r.crouched = false;
         r.slide_ticks = 0;
+        if r.action.is_some_and(|a| a.kind == ActionKind::Roll) {
+            r.action = None;
+        }
     } else if r.grounded {
         // Run along the ground plane at full horizontal speed, so slopes
         // neither slow the runner nor launch it off their top.
@@ -558,6 +585,8 @@ pub fn step(
         r.jump_rising = false;
     }
 
+    // Falling speed before the floor stops it, for big-drop landings.
+    let impact = r.velocity.y;
     let (body, center) = body(r);
     depenetrate(r, body, center, world);
     let was_grounded = r.grounded;
@@ -641,6 +670,20 @@ pub fn step(
             ticks: 0,
         });
     }
+    // A big drop rolls if crouch was pressed just before, else stumbles.
+    if r.grounded && !was_grounded && r.action.is_none() && impact < -t.roll_min_fall_speed {
+        let kind = if r.roll_buffer > 0 {
+            r.crouched = true;
+            ActionKind::Roll
+        } else {
+            let flat = Vec3::new(r.velocity.x, 0.0, r.velocity.z).clamp_length_max(t.crouch_speed);
+            r.velocity.x = flat.x;
+            r.velocity.z = flat.z;
+            ActionKind::Stumble
+        };
+        r.roll_buffer = 0;
+        r.action = Some(Action { kind, ticks: 0 });
+    }
 
     // A juke keeps facing its run; everything else faces its motion.
     let juking = r.action.is_some_and(|a| a.kind == ActionKind::Juke);
@@ -664,6 +707,8 @@ fn advance_action(r: &mut Runner, wish: Vec3, pressed: bool, chasing: bool, t: &
             // Ends on landing (see the end of `step`); a ledge or wall can't catch it.
             ActionKind::Lunge => (false, 0),
             ActionKind::Recover => (a.ticks >= t.lunge_recover_ticks, t.lunge_cooldown_ticks),
+            ActionKind::Roll => (a.ticks >= t.roll_ticks, 0),
+            ActionKind::Stumble => (a.ticks >= t.stumble_ticks, 0),
         };
         if done {
             r.action = None;
@@ -747,7 +792,8 @@ fn crouch_and_slide(
     } else if crouch_pressed && r.grounded && sprint && speed >= t.slide_min_speed {
         r.slide_ticks = 1;
     }
-    if r.slide_ticks > 0 || (crouch_down && r.grounded) {
+    let rolling = r.action.is_some_and(|a| a.kind == ActionKind::Roll);
+    if r.slide_ticks > 0 || rolling || (crouch_down && r.grounded) {
         r.crouched = true;
     } else if r.crouched && can_stand(r.feet, world) {
         r.crouched = false;
@@ -1092,6 +1138,8 @@ mod tests {
         auto_held: bool,
         /// The runner's role: lunge on the action button, else juke.
         chasing: bool,
+        /// Practice walls: the arena's bounds.
+        walls: f32,
     }
 
     impl Rig {
@@ -1108,6 +1156,7 @@ mod tests {
                 hold_jump: true,
                 auto_held: false,
                 chasing: false,
+                walls: arena.bounds_half,
             }
         }
 
@@ -1136,7 +1185,7 @@ mod tests {
                         0,
                         &self.world,
                         &self.tuning,
-                        Some(6.0),
+                        Some(self.walls),
                         self.chasing,
                     );
                 }
@@ -1147,7 +1196,7 @@ mod tests {
                     0,
                     &self.world,
                     &self.tuning,
-                    Some(6.0),
+                    Some(self.walls),
                     self.chasing,
                 );
                 let (body, center) = body(&self.runner);
@@ -1470,6 +1519,50 @@ mod tests {
             };
             assert_eq!(rig.runner.action.map(|a| a.kind), Some(want));
         }
+    }
+
+    /// Drop a sprinting runner from `height` over the open training floor;
+    /// press crouch `press` metres above the floor (None: never). Returns
+    /// the rig on the landing tick.
+    fn drop_from(height: f32, press: Option<f32>) -> Rig {
+        let mut rig = Rig::in_arena(TRAINING, Vec3::new(-8.0, height, 0.0));
+        rig.runner.velocity = Vec3::X * 7.5;
+        let mut pressed = false;
+        for _ in 0..120 {
+            let crouch = press.is_some_and(|h| !pressed && rig.runner.feet.y < h);
+            pressed |= crouch;
+            rig.run(Vec3::X, SPRINT_BIT | if crouch { CROUCH_BIT } else { 0 }, 1);
+            if rig.runner.grounded {
+                return rig;
+            }
+        }
+        panic!("never landed");
+    }
+
+    #[test]
+    fn a_big_drop_stumbles_unless_rolled() {
+        let t = Tuning::from_ron(TUNING).unwrap();
+        // No crouch: a stumble, slowed, and no jumping out of it.
+        let mut rig = drop_from(2.5, None);
+        assert_eq!(rig.runner.action.map(|a| a.kind), Some(ActionKind::Stumble));
+        assert!(rig.runner.velocity.length() <= t.crouch_speed + 1e-3);
+        rig.run(Vec3::X, SPRINT_BIT | JUMP_BIT, 1);
+        assert!(rig.runner.grounded, "jumped out of a stumble");
+        rig.run(Vec3::X, SPRINT_BIT, usize::from(t.stumble_ticks));
+        assert!(rig.runner.action.is_none());
+        // Crouch just before landing: a roll that keeps the speed, low.
+        let mut rig = drop_from(2.5, Some(0.8));
+        assert_eq!(rig.runner.action.map(|a| a.kind), Some(ActionKind::Roll));
+        assert!(rig.runner.velocity.length() > 7.0 && rig.runner.crouched);
+        // A jump comes straight out of it.
+        rig.run(Vec3::X, SPRINT_BIT | JUMP_BIT, 1);
+        assert!(!rig.runner.grounded && rig.runner.action.is_none());
+        // Crouch too early: the window has passed, so it stumbles.
+        let rig = drop_from(2.5, Some(2.3));
+        assert_eq!(rig.runner.action.map(|a| a.kind), Some(ActionKind::Stumble));
+        // A small drop is neither.
+        let rig = drop_from(1.0, None);
+        assert!(rig.runner.action.is_none());
     }
 
     #[test]

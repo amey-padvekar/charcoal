@@ -43,6 +43,14 @@
     lunge_up_speed: 3.5,
     lunge_recover_ticks: 40,
     lunge_cooldown_ticks: 30,
+    // Landing faster than roll_min_fall_speed (a drop of about
+    // speed^2 / (2 * gravity) = 1.3 m) rolls if crouch was pressed in the last
+    // roll_window_ticks, keeping the speed; otherwise the runner stumbles,
+    // slowed to crouch_speed, for stumble_ticks.
+    roll_min_fall_speed: 8.0,
+    roll_window_ticks: 8,
+    roll_ticks: 24,
+    stumble_ticks: 20,
     // Vault: running into an obstacle this high (above the feet) and at most
     // this deep hops over it without a button.
     vault_min_height: 0.3,

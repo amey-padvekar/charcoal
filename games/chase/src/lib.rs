@@ -216,6 +216,7 @@ impl Simulation for ChaseSim {
             }
             c.write_u8(u8::from(r.action_held));
             c.write_u8(r.action_cooldown);
+            c.write_u8(r.roll_buffer);
             c.write_u8(r.wall_cooldown);
             c.write_u8(r.wall_ticks);
             for v in [r.wall_normal, r.last_wall_jump] {

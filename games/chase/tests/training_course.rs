@@ -18,7 +18,9 @@ use charcoal_core::{InputFrame, Replay, Simulation, run_replay};
 use charcoal_math::Vec3;
 use chase::ChaseSim;
 use chase::arena::{Arena, TRAINING};
-use chase::runner::{CROUCH_BIT, JUMP_BIT, Move, Runner, SPRINT_BIT, TUNING, Tuning, view_basis};
+use chase::runner::{
+    ActionKind, CROUCH_BIT, JUMP_BIT, Move, Runner, SPRINT_BIT, TUNING, Tuning, view_basis,
+};
 
 const SEED: u64 = 0x7124_1A16;
 /// Give up after a minute.
@@ -103,10 +105,12 @@ struct Bot {
     next: usize,
     jumped: bool,
     crouched: bool,
+    /// Crouch pressed during this fall, to roll on landing.
+    rolled: bool,
 }
 
 impl Bot {
-    fn input(&mut self, r: &Runner) -> InputFrame {
+    fn input(&mut self, r: &Runner, world: &charcoal_physics::StaticWorld) -> InputFrame {
         let Some(w) = ROUTE.get(self.next) else {
             return InputFrame::default();
         };
@@ -117,7 +121,7 @@ impl Bot {
             self.next += 1;
             self.jumped = false;
             self.crouched = false;
-            return self.input(r);
+            return self.input(r, world);
         }
         let mut buttons = if w.sprint { SPRINT_BIT } else { 0 };
         // Hold jump while a jump rises, for full height (a tap only hops).
@@ -139,6 +143,22 @@ impl Bot {
             buttons |= CROUCH_BIT;
             self.crouched = true;
         }
+        // Falling toward ground within 5 ticks: press crouch to roll.
+        if r.grounded {
+            self.rolled = false;
+        } else if r.velocity.y < 0.0
+            && !self.rolled
+            && world
+                .cast_ray(
+                    r.feet + Vec3::Y * 0.05,
+                    Vec3::NEG_Y,
+                    -r.velocity.y * 5.0 / 60.0,
+                )
+                .is_some()
+        {
+            buttons |= CROUCH_BIT;
+            self.rolled = true;
+        }
         stick((to - flat) / dist, buttons)
     }
 }
@@ -146,9 +166,13 @@ impl Bot {
 fn generate() -> Replay {
     let mut sim = sim();
     let mut bot = Bot::default();
+    let world = Arena::from_ron(TRAINING).unwrap().world().unwrap();
     let mut replay = Replay::new(SEED, 2);
     for _ in 0..MAX_TICKS {
-        let inputs = [bot.input(&sim.state.runners[0]), InputFrame::default()];
+        let inputs = [
+            bot.input(&sim.state.runners[0], &world),
+            InputFrame::default(),
+        ];
         replay.push_tick(&inputs);
         sim.step(&inputs);
         if bot.next >= ROUTE.len() {
@@ -173,6 +197,10 @@ enum Event {
     WallJump,
     Ramp,
     Slide,
+    /// Rolled out of a big drop.
+    Roll,
+    /// Landed a big drop without rolling.
+    Stumble,
     Finish,
 }
 
@@ -230,6 +258,13 @@ fn events(replay: &Replay) -> Vec<Event> {
         if !prev.grounded && prev.hang.is_none() && prev.velocity.y < 6.0 && r.velocity.y > 6.5 {
             push(Event::WallJump, tick, &r);
         }
+        let began = |k: ActionKind| r.action.is_some_and(|a| a.kind == k && a.ticks == 0);
+        if began(ActionKind::Roll) {
+            push(Event::Roll, tick, &r);
+        }
+        if began(ActionKind::Stumble) {
+            push(Event::Stumble, tick, &r);
+        }
         if r.slide_ticks == 1 {
             push(Event::Slide, tick, &r);
         }
@@ -275,10 +310,12 @@ fn capsule_completes_the_training_course() {
     let want = [
         Vault,
         Climb,
+        Roll,
         Drop,
         Jump,
         Hang,
         ClimbFromHang,
+        Roll,
         Drop,
         WallRun,
         WallJump,
@@ -292,6 +329,7 @@ fn capsule_completes_the_training_course() {
         in_order(&got, &want),
         "course incomplete or out of order:\n got  {got:?}\n want {want:?}"
     );
+    assert!(!got.contains(&Stumble), "stumbled: {got:?}");
 }
 
 #[test]
