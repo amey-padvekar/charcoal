@@ -14,7 +14,10 @@
 use std::fmt::Debug;
 
 use bytemuck::{Pod, Zeroable};
-use charcoal_math::camera::rh::{proj::directx::orthographic, view::look_at_mat4};
+use charcoal_math::camera::rh::{
+    proj::directx::{orthographic, perspective},
+    view::look_at_mat4,
+};
 use charcoal_math::{Mat4, Vec2, Vec3};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 
@@ -174,6 +177,60 @@ impl OrthoCamera {
     }
 }
 
+/// Perspective camera at `eye`, looking at `target`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PerspectiveCamera {
+    pub eye: Vec3,
+    pub target: Vec3,
+    /// Vertical field of view, in radians.
+    pub fov_y: f32,
+}
+
+impl PerspectiveCamera {
+    /// 70 degrees.
+    pub const DEFAULT_FOV_Y: f32 = 1.221_730_5;
+    const NEAR: f32 = 0.05;
+    const FAR: f32 = 100.0;
+
+    /// World to view space. Looking straight up or down, or at the eye
+    /// itself, still gives a valid view.
+    pub fn view(&self) -> Mat4 {
+        let dir = (self.target - self.eye)
+            .try_normalize()
+            .unwrap_or(Vec3::NEG_Z);
+        let up = if dir.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
+        look_at_mat4(self.eye, self.eye + dir, up)
+    }
+
+    /// World to clip space for a viewport of `aspect` = width / height.
+    pub fn view_proj(&self, aspect: f32) -> Mat4 {
+        perspective(self.fov_y, aspect, Self::NEAR, Self::FAR) * self.view()
+    }
+}
+
+/// What a [`Scene`] is seen through.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Camera {
+    Ortho(OrthoCamera),
+    Perspective(PerspectiveCamera),
+}
+
+impl Camera {
+    pub(crate) fn view(&self) -> Mat4 {
+        match self {
+            Camera::Ortho(c) => c.view(),
+            Camera::Perspective(c) => c.view(),
+        }
+    }
+
+    pub(crate) fn view_proj(&self, aspect: f32) -> Mat4 {
+        match self {
+            Camera::Ortho(c) => c.view_proj(aspect),
+            Camera::Perspective(c) => c.view_proj(aspect),
+        }
+    }
+}
+
 /// The directional light, and the world region it casts shadows over.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sun {
@@ -215,7 +272,7 @@ pub struct Line {
 pub struct Scene<'a> {
     /// Linear RGBA.
     pub clear: [f32; 4],
-    pub camera: OrthoCamera,
+    pub camera: Camera,
     pub sun: Sun,
     pub look: Look,
     /// Instances with alpha below 1 are drawn after the opaque ones,
@@ -498,6 +555,23 @@ mod tests {
     }
 
     #[test]
+    fn perspective_shrinks_with_distance_and_survives_odd_targets() {
+        let mut c = PerspectiveCamera {
+            eye: Vec3::ZERO,
+            target: Vec3::NEG_Z,
+            fov_y: PerspectiveCamera::DEFAULT_FOV_Y,
+        };
+        let near = clip(c.view_proj(1.0), Vec3::new(1.0, 0.0, -2.0));
+        let far = clip(c.view_proj(1.0), Vec3::new(1.0, 0.0, -8.0));
+        assert!((near.x - 4.0 * far.x).abs() < 1e-4, "{near} {far}");
+        assert!(0.0 < near.z && near.z < far.z && far.z < 1.0);
+        for target in [Vec3::ZERO, Vec3::Y, Vec3::NEG_Y] {
+            c.target = target;
+            assert!(c.view_proj(1.6).is_finite(), "{target}");
+        }
+    }
+
+    #[test]
     fn quad_face_becomes_two_triangles_with_outward_normal() {
         let up = [
             Vec3::new(0.0, 0.0, 0.0),
@@ -541,7 +615,7 @@ mod tests {
         ];
         let scene = Scene {
             clear: [0.0; 4],
-            camera: iso(Vec2::ONE),
+            camera: Camera::Ortho(iso(Vec2::ONE)),
             sun: Sun {
                 dir: Vec3::NEG_Y,
                 shadow_center: Vec3::ZERO,

@@ -175,7 +175,8 @@ impl Match {
         let evader_won = matches!(how, End::Survived | End::ChaserOut);
         let evader = usize::from(self.evader());
         self.last = Some(how);
-        self.played += 1;
+        // Sudden death can tie for hours if both players are away.
+        self.played = self.played.saturating_add(1);
         let best = &mut self.stats[evader].longest_evasion;
         *best = evaded.max(*best);
         if how == End::Tagged {

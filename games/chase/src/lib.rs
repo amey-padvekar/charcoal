@@ -13,6 +13,7 @@ pub mod menu;
 pub mod profile;
 pub mod rules;
 pub mod runner;
+pub mod runner_cam;
 pub mod tag;
 pub mod view;
 

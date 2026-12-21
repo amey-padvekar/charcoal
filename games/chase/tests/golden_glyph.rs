@@ -96,7 +96,7 @@ fn greybox_glyph_grid_matches_snapshot() {
 
     let grid = gpu.cells(&Scene {
         clear: [0.02, 0.024, 0.04, 1.0],
-        camera,
+        camera: charcoal_renderer::Camera::Ortho(camera),
         sun: view::sun(&arena),
         look: Look::Glyph,
         instances: &instances,

@@ -25,7 +25,7 @@ use charcoal_core::{FixedClock, InputFrame, Simulation};
 use charcoal_math::Vec3;
 use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Button, Flow, Gamepad, Key, Keyboard, Window, WindowConfig};
-use charcoal_renderer::{Instance, Line, Look, MeshId, Renderer, Scene, Sun};
+use charcoal_renderer::{Camera, Instance, Line, Look, MeshId, Renderer, Scene, Sun};
 use chase::arena::{Arena, GREYBOX, TRAINING};
 use chase::mannequin;
 use chase::menu::{Command, Menu, Screen};
@@ -35,6 +35,7 @@ use chase::runner::{
     ACTION_BIT, CROUCH_BIT, JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT,
     view_yaw,
 };
+use chase::runner_cam::{self, RunnerCam};
 use chase::view;
 use chase::{ChaseSim, SimState};
 
@@ -209,6 +210,7 @@ struct Game {
     prev: SimState,
     sim: ChaseSim,
     menu: Menu,
+    runner_cam: RunnerCam,
     profile: Profile,
     /// Saves the profile; none if it has nowhere safe to go.
     saver: Option<Sender<Profile>>,
@@ -327,6 +329,7 @@ impl App for Game {
             }
             let (before, now) = (&self.prev.game, &self.sim.state.game);
             log_match(before, now);
+            self.runner_cam.record(&self.prev, &self.sim.state);
             if let Some(rules) = self.sim.rules()
                 && self.profile.record(before, now, rules)
                 && let Some(saver) = &self.saver
@@ -341,18 +344,30 @@ impl App for Game {
             return Flow::Continue;
         };
         let ring_mesh = *ring_mesh;
-        let alpha = self.clock.alpha();
+        // Behind the match summary, the last moments through the evader's eyes.
+        let over = matches!(self.sim.state.game.phase, Phase::Over { .. });
+        let in_match = matches!(self.menu.screen(), Screen::Playing | Screen::Paused);
+        let replay = if over && in_match {
+            self.runner_cam.advance(dt.as_secs_f32())
+        } else {
+            None
+        };
+        // The runner whose eyes the camera is at is not drawn.
+        let unseen = replay.is_some().then(|| self.runner_cam.evader());
+        let (from, to, alpha) = replay.unwrap_or((
+            self.prev.runners,
+            self.sim.state.runners,
+            self.clock.alpha(),
+        ));
         let tuning = self.sim.tuning();
         let mut runners: Vec<Instance> = Vec::new();
         let mut feet: Vec<Vec3> = Vec::new();
-        for ((a, b), color) in self
-            .prev
-            .runners
-            .iter()
-            .zip(&self.sim.state.runners)
-            .zip(RUNNER_COLORS)
-        {
+        for (i, ((a, b), color)) in from.iter().zip(&to).zip(RUNNER_COLORS).enumerate() {
             let at = a.feet.lerp(b.feet, alpha);
+            feet.push(at);
+            if unseen == Some(i) {
+                continue;
+            }
             // Pose and heading come from the newer tick: they are not interpolated.
             let pose = mannequin::pose(b, b.phase, tuning);
             runners.extend(
@@ -366,7 +381,6 @@ impl App for Game {
                         material: view::RUNNER,
                     }),
             );
-            feet.push(at);
         }
 
         // Fade obstacles that hide a runner (the M2 occlusion rule), on the render side only.
@@ -388,7 +402,7 @@ impl App for Game {
         let hiding = view::occluders(&self.world, &camera, &feet);
         let ease = 1.0 - (-FADE_RATE * dt.as_secs_f32()).exp();
         for (i, a) in self.fade.iter_mut().enumerate() {
-            let target = if hiding.binary_search(&i).is_ok() {
+            let target = if unseen.is_none() && hiding.binary_search(&i).is_ok() {
                 view::FADED_ALPHA
             } else {
                 1.0
@@ -404,7 +418,9 @@ impl App for Game {
         let rings: Vec<Instance> = feet
             .iter()
             .zip(RUNNER_COLORS)
-            .filter_map(|(f, color)| {
+            .enumerate()
+            .filter(|(i, _)| unseen != Some(*i))
+            .filter_map(|(_, (f, color))| {
                 view::height_ring(&self.world, *f).map(|transform| Instance {
                     mesh: ring_mesh,
                     transform,
@@ -427,9 +443,8 @@ impl App for Game {
         }
         let (cols, _) = renderer.ui_size();
         // The pause menu would cover the match summary, so it replaces it.
-        let summary = matches!(self.sim.state.game.phase, Phase::Over { .. });
         let mut text = match self.menu.screen() {
-            Screen::Paused if summary => Vec::new(),
+            Screen::Paused if over => Vec::new(),
             Screen::Playing | Screen::Paused => {
                 chase::hud::hud(&self.sim.state, self.sim.rules(), cols, RUNNER_COLORS)
             }
@@ -439,7 +454,10 @@ impl App for Game {
         let scene = Scene {
             text: &text,
             clear: CLEAR,
-            camera,
+            camera: match unseen {
+                Some(evader) => Camera::Perspective(runner_cam::camera(&to, &feet, evader)),
+                None => Camera::Ortho(camera),
+            },
             sun,
             look: self.look,
             lines: &lines,
@@ -554,6 +572,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             Screen::Title
         }),
         ignored: [0; 2],
+        runner_cam: RunnerCam::default(),
     };
     charcoal_platform::run(
         WindowConfig {

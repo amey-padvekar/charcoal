@@ -173,7 +173,8 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
             centred(7 + i as i32, m, WHITE);
         }
         if wait == 0 {
-            centred(13, String::from(prompt), WHITE);
+            // At the bottom: the runner cam plays in the middle.
+            centred(-3, String::from(prompt), WHITE);
         }
     }
     out
