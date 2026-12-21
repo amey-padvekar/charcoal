@@ -42,12 +42,16 @@ pub fn glyph_materials() -> Vec<GlyphMaterial> {
         GlyphMaterial {
             ramp: "    ..,`':;\"".into(),
             character: false,
+            edges: false,
+            background: 0.06,
             effect: false,
             exposure: 1.0,
         },
         GlyphMaterial {
             ramp: ".,:;-=+*%#&8$@MWB".into(),
             character: false,
+            edges: true,
+            background: 0.22,
             effect: false,
             exposure: 1.5,
         },
@@ -55,6 +59,8 @@ pub fn glyph_materials() -> Vec<GlyphMaterial> {
         GlyphMaterial {
             ramp: ".`',:;-~=+*co%#".into(),
             character: true,
+            edges: true,
+            background: 0.3,
             effect: false,
             exposure: 3.0,
         },
@@ -62,6 +68,8 @@ pub fn glyph_materials() -> Vec<GlyphMaterial> {
         GlyphMaterial {
             ramp: "+*o%#@".into(),
             character: false,
+            edges: false,
+            background: 0.0,
             effect: true,
             exposure: 3.0,
         },

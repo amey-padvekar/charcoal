@@ -223,6 +223,14 @@ impl Camera {
         }
     }
 
+    /// Near and far planes, and 1 for perspective, to turn depth into metres.
+    pub(crate) fn depth_range(&self) -> [f32; 4] {
+        match self {
+            Camera::Ortho(_) => [OrthoCamera::NEAR, OrthoCamera::FAR, 0.0, 0.0],
+            Camera::Perspective(_) => [PerspectiveCamera::NEAR, PerspectiveCamera::FAR, 1.0, 0.0],
+        }
+    }
+
     pub(crate) fn view_proj(&self, aspect: f32) -> Mat4 {
         match self {
             Camera::Ortho(c) => c.view_proj(aspect),

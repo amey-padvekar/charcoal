@@ -16,8 +16,8 @@ const GLYPH_HEIGHT: f32 = 0.78;
 /// Code of an empty cell.
 pub const EMPTY: u8 = 255;
 
-/// Silhouette outline glyphs for characters (spec §4, `OUTLINE`), in this order.
-pub const OUTLINE: &str = "|-/\\";
+/// Glyphs that draw edges, matched by where in the cell their ink lies.
+pub const EDGES: &str = "|-/\\_'`,.";
 
 /// Fallback ramp for material 0, "unassigned" (spec §4, `LUMINANCE`).
 pub const LUMINANCE: &str = " .:-=+*#%@";
@@ -44,8 +44,14 @@ pub fn ui_cell(width: u32, height: u32) -> (u32, u32) {
 pub struct GlyphMaterial {
     /// Candidate glyphs; sorted dark to bright by measured ink when the atlas is built.
     pub ramp: String,
-    /// Characters get silhouette outlines where they meet anything else.
+    /// Characters win cells they share evenly, and get finer edges (a limb
+    /// over the body).
     pub character: bool,
+    /// Draw lines where the surface ends in front of something farther, and
+    /// where it folds.
+    pub edges: bool,
+    /// Tint of the cell behind the glyph, as a share of the lit colour.
+    pub background: f32,
     /// Effects win any cell they touch, over nearer surfaces and with little
     /// coverage (spec §5): markers, slashes, sparks.
     pub effect: bool,
@@ -64,8 +70,12 @@ pub struct Atlas {
     pub codes: Vec<char>,
     /// First code and length of each material's ramp, dark to bright.
     pub ramps: Vec<(u8, u8)>,
-    /// First code of `OUTLINE`.
-    pub outline: u8,
+    /// First code of `EDGES`.
+    pub edges: u8,
+    /// Shapes an edge can have in a cell and the code that draws each: how
+    /// much ink lies in each sixth (2 wide, 3 tall, row by row), as a unit
+    /// vector.
+    pub edge_shapes: Vec<([f32; 6], u8)>,
 }
 
 impl Atlas {
@@ -82,7 +92,8 @@ impl Atlas {
             pixels: Vec::new(),
             codes: Vec::new(),
             ramps: Vec::new(),
-            outline: 0,
+            edges: 0,
+            edge_shapes: Vec::new(),
         };
         let mut slots: Vec<Vec<u8>> = Vec::new();
         let mut push = |atlas: &mut Atlas, c: char, bitmap: Vec<u8>| {
@@ -93,6 +104,8 @@ impl Atlas {
         let fallback = GlyphMaterial {
             ramp: LUMINANCE.into(),
             character: false,
+            edges: false,
+            background: 0.0,
             effect: false,
             exposure: 1.0,
         };
@@ -103,9 +116,24 @@ impl Atlas {
             }
             atlas.ramps.push((start, atlas.codes.len() as u8 - start));
         }
-        atlas.outline = atlas.codes.len() as u8;
-        for c in OUTLINE.chars() {
-            push(&mut atlas, c, raster.glyph(c));
+        atlas.edges = atlas.codes.len() as u8;
+        for c in EDGES.chars() {
+            let bitmap = raster.glyph(c);
+            let code = atlas.codes.len() as u8;
+            if c == '|' {
+                // It stands for an upright line anywhere across the cell.
+                let (all, half) = (6f32.sqrt().recip(), 3f32.sqrt().recip());
+                atlas.edge_shapes.extend([
+                    ([all; 6], code),
+                    ([half, 0.0, half, 0.0, half, 0.0], code),
+                    ([0.0, half, 0.0, half, 0.0, half], code),
+                ]);
+            } else {
+                atlas
+                    .edge_shapes
+                    .push((shape(&bitmap, cell_w, cell_h), code));
+            }
+            push(&mut atlas, c, bitmap);
         }
 
         atlas.pixels = strip(&slots, cell_w, cell_h);
@@ -123,7 +151,8 @@ impl Atlas {
             pixels: strip(&slots, cell_w, cell_h),
             codes: UI_CHARS.chars().collect(),
             ramps: Vec::new(),
-            outline: 0,
+            edges: 0,
+            edge_shapes: Vec::new(),
         }
     }
 
@@ -232,6 +261,18 @@ pub(crate) fn ui_layout(cols: u32, rows: u32, texts: &[crate::Text]) -> Vec<[u8;
     cells
 }
 
+/// Ink per sixth of the cell, as a unit vector.
+fn shape(bitmap: &[u8], cell_w: u32, cell_h: u32) -> [f32; 6] {
+    let (w, h) = (cell_w as usize, cell_h as usize);
+    let mut out = [0.0f32; 6];
+    for (i, v) in bitmap.iter().enumerate() {
+        let (x, y) = (i % w, i / w);
+        out[y * 3 / h * 2 + x * 2 / w] += f32::from(*v);
+    }
+    let len = out.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+    out.map(|v| v / len)
+}
+
 fn ink(bitmap: &[u8]) -> u32 {
     bitmap.iter().map(|&v| u32::from(v)).sum()
 }
@@ -258,6 +299,8 @@ mod tests {
             &[GlyphMaterial {
                 ramp: "@.#:.".into(),
                 character: true,
+                edges: true,
+                background: 0.2,
                 effect: false,
                 exposure: 3.0,
             }],
@@ -310,8 +353,22 @@ mod tests {
             a.codes[a.ramps[0].0 as usize], ' ',
             "fallback ramp starts empty"
         );
-        let outline: String = a.codes[a.outline as usize..].iter().collect();
-        assert_eq!(outline, OUTLINE);
+        let edges: String = a.codes[a.edges as usize..].iter().collect();
+        assert_eq!(edges, EDGES);
+    }
+
+    #[test]
+    fn edge_shapes_say_where_the_ink_is() {
+        let a = atlas();
+        let of = |c| {
+            let has = |s: &&([f32; 6], u8)| a.codes[usize::from(s.1)] == c;
+            a.edge_shapes.iter().find(has).unwrap().0
+        };
+        // Top left, top right, middle left, middle right, bottom left, bottom right.
+        let (slash, low, bar) = (of('/'), of('_'), of('|'));
+        assert!(slash[1] > slash[0] && slash[4] > slash[5], "{slash:?}");
+        assert!(low[4] > 0.5 && low[5] > 0.5, "{low:?}");
+        assert!(bar.iter().all(|v| *v > 0.1), "{bar:?}");
     }
 
     #[test]
@@ -328,7 +385,7 @@ mod tests {
         };
         assert_eq!(slot_ink(0), 0, "space is empty");
         let at = a.codes.iter().position(|&c| c == '@').unwrap();
-        let bar = a.outline as usize;
+        let bar = a.edges as usize;
         assert!(slot_ink(at) > slot_ink(bar), "@ inks more than |");
         assert!(slot_ink(bar) > 0);
     }

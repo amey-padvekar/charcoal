@@ -22,8 +22,10 @@ const SHADOW_SIZE: u32 = 2048;
 // shortcut: fixed device-pixel cells; scale by the window's DPR when DPR-1 screens matter.
 pub const CELL_W: u32 = 8;
 pub const CELL_H: u32 = 14;
-/// Scene samples per cell, each way (classic style: 3 x 3).
-const SAMPLES: u32 = 3;
+/// Scene samples per cell, across and down; `cells.wgsl` has the same numbers.
+const SAMPLES: [u32; 2] = [4, 6];
+/// Edge shapes in the uniform table.
+const MAX_EDGES: usize = 16;
 /// Material slots in the uniform table (spec: at most 64).
 const MAX_MATERIALS: usize = 64;
 
@@ -57,10 +59,16 @@ struct GlyphGlobals {
     clear: [f32; 4],
     /// cols, rows, cell_w, cell_h.
     grid: [u32; 4],
-    /// outline code, samples per cell, unused, unused.
+    /// near, far, 1 for a perspective camera, unused.
+    depth: [f32; 4],
+    /// edge shape count, unused, unused, unused.
     misc: [u32; 4],
-    /// Per material: ramp start, ramp length, flags (1 character, 2 effect), exposure.
+    /// Per material: ramp start, ramp length, flags (1 character, 2 effect, 4 edges), exposure.
     materials: [[f32; 4]; MAX_MATERIALS],
+    /// Per material: background share, unused, unused, unused.
+    tones: [[f32; 4]; MAX_MATERIALS],
+    /// `Atlas::edge_shapes`: six shares, the glyph code, unused.
+    edges: [[f32; 8]; MAX_EDGES],
 }
 
 #[repr(C)]
@@ -142,6 +150,8 @@ struct Grid {
     depth: wgpu::TextureView,
     cells: wgpu::Texture,
     cells_view: wgpu::TextureView,
+    /// Colour behind each cell's glyph.
+    backs: wgpu::TextureView,
     cell_bind: wgpu::BindGroup,
     glyph_bind: wgpu::BindGroup,
 }
@@ -165,6 +175,7 @@ pub(crate) struct Gpu {
     shadow_bind: wgpu::BindGroup,
     glyph_globals: wgpu::Buffer,
     glyph_layout: wgpu::BindGroupLayout,
+    cell_layout: wgpu::BindGroupLayout,
     atlas: Atlas,
     atlas_view: wgpu::TextureView,
     meshes: Vec<GpuMesh>,
@@ -259,17 +270,39 @@ impl Gpu {
                 texture_entry(2, wgpu::TextureSampleType::Float { filterable: false }),
             ],
         );
+        let float = wgpu::TextureSampleType::Float { filterable: false };
+        let cell_layout = layout(
+            &device,
+            "cell layout",
+            &[
+                uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
+                texture_entry(1, float),
+                texture_entry(2, float),
+                // Scene depth in the CELL pass, backgrounds in the GLYPH pass.
+                texture_entry(3, float),
+            ],
+        );
         let cells = device.create_shader_module(wgpu::include_wgsl!("cells.wgsl"));
+        let cell_targets = [CELL_FORMAT, SCENE_COLOR_FORMAT];
         let cell_pipeline =
-            fullscreen_pipeline(&device, &cells, &glyph_layout, CELL_FORMAT, "cell");
-        let glyph_pipeline = fullscreen_pipeline(&device, &cells, &glyph_layout, format, "glyph");
+            fullscreen_pipeline(&device, &cells, &cell_layout, &cell_targets, "cell");
+        let glyph_pipeline = fullscreen_pipeline(&device, &cells, &cell_layout, &[format], "glyph");
 
         let atlas = Atlas::new(CELL_W, CELL_H, materials);
         let atlas_view = atlas_texture(&device, &queue, &atlas);
         let mut table = [[0.0; 4]; MAX_MATERIALS];
+        let mut tones = [[0.0; 4]; MAX_MATERIALS];
+        let mut edges = [[0.0; 8]; MAX_EDGES];
+        assert!(atlas.edge_shapes.len() <= MAX_EDGES, "too many edge shapes");
+        for (to, (shape, code)) in edges.iter_mut().zip(&atlas.edge_shapes) {
+            to[..6].copy_from_slice(shape);
+            to[6] = f32::from(*code);
+        }
         let fallback = GlyphMaterial {
             ramp: String::new(),
             character: false,
+            edges: false,
+            background: 0.0,
             effect: false,
             exposure: 1.0,
         };
@@ -278,9 +311,10 @@ impl Gpu {
             table[i] = [
                 f32::from(start),
                 f32::from(len),
-                f32::from(u8::from(m.character) | u8::from(m.effect) << 1),
+                f32::from(u8::from(m.character) | u8::from(m.effect) << 1 | u8::from(m.edges) << 2),
                 m.exposure,
             ];
+            tones[i][0] = m.background;
         }
         queue.write_buffer(
             &glyph_globals,
@@ -288,14 +322,17 @@ impl Gpu {
             bytemuck::bytes_of(&GlyphGlobals {
                 clear: [0.0; 4],
                 grid: [0; 4],
-                misc: [u32::from(atlas.outline), SAMPLES, 0, 0],
+                depth: [0.0; 4],
+                misc: [atlas.edge_shapes.len() as u32, 0, 0, 0],
                 materials: table,
+                tones,
+                edges,
             }),
         );
 
         let grid = Grid::new(
             &device,
-            &glyph_layout,
+            &cell_layout,
             &glyph_globals,
             &atlas_view,
             width,
@@ -308,7 +345,7 @@ impl Gpu {
             wgpu::BufferUsages::UNIFORM,
         );
         let ui_shader = device.create_shader_module(wgpu::include_wgsl!("ui.wgsl"));
-        let ui_pipeline = fullscreen_pipeline(&device, &ui_shader, &glyph_layout, format, "ui");
+        let ui_pipeline = fullscreen_pipeline(&device, &ui_shader, &glyph_layout, &[format], "ui");
         let ui_cell = glyph::ui_cell(width, height);
         let ui_atlas = atlas_texture(&device, &queue, &Atlas::ui(ui_cell.0, ui_cell.1));
         let ui = UiTarget::new(
@@ -348,6 +385,7 @@ impl Gpu {
             shadow_bind,
             glyph_globals,
             glyph_layout,
+            cell_layout,
             atlas,
             atlas_view,
             meshes: Vec::new(),
@@ -389,7 +427,7 @@ impl Gpu {
         self.depth = depth_view(&self.device, width, height, false);
         self.grid = Grid::new(
             &self.device,
-            &self.glyph_layout,
+            &self.cell_layout,
             &self.glyph_globals,
             &self.atlas_view,
             width,
@@ -438,6 +476,11 @@ impl Gpu {
                 .write_buffer(&self.glyph_globals, 0, bytemuck::bytes_of(&scene.clear));
             self.queue
                 .write_buffer(&self.glyph_globals, 16, bytemuck::cast_slice(&grid));
+            self.queue.write_buffer(
+                &self.glyph_globals,
+                32,
+                bytemuck::bytes_of(&scene.camera.depth_range()),
+            );
         }
 
         let (order, opaque) = draw_order(scene);
@@ -523,7 +566,10 @@ impl Gpu {
                 self.draw_instances(&mut pass, scene, &order, opaque..order.len());
             }
             {
-                let targets = [color_attachment(&self.grid.cells_view, None)];
+                let targets = [
+                    color_attachment(&self.grid.cells_view, None),
+                    color_attachment(&self.grid.backs, None),
+                ];
                 let mut pass = begin(&mut encoder, "cell pass", &targets, None);
                 pass.set_pipeline(&self.cell_pipeline);
                 pass.set_bind_group(0, &self.grid.cell_bind, &[]);
@@ -644,7 +690,7 @@ impl Grid {
     ) -> Self {
         let cols = width.div_ceil(CELL_W).max(1);
         let rows = height.div_ceil(CELL_H).max(1);
-        let (sw, sh) = (cols * SAMPLES, rows * SAMPLES);
+        let (sw, sh) = (cols * SAMPLES[0], rows * SAMPLES[1]);
         let target = |label, format, w, h| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
@@ -669,6 +715,8 @@ impl Grid {
         let aux = view(&target("scene aux", AUX_FORMAT, sw, sh));
         let cells = target("cells", CELL_FORMAT, cols, rows);
         let cells_view = view(&cells);
+        let backs = view(&target("cell backgrounds", SCENE_COLOR_FORMAT, cols, rows));
+        let depth = depth_view(device, sw, sh, true);
         let cell_bind = bind(
             device,
             layout,
@@ -676,6 +724,7 @@ impl Grid {
                 globals.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&scene_color),
                 wgpu::BindingResource::TextureView(&aux),
+                wgpu::BindingResource::TextureView(&depth),
             ],
         );
         let glyph_bind = bind(
@@ -685,12 +734,14 @@ impl Grid {
                 globals.as_entire_binding(),
                 wgpu::BindingResource::TextureView(&cells_view),
                 wgpu::BindingResource::TextureView(atlas),
+                wgpu::BindingResource::TextureView(&backs),
             ],
         );
         Self {
             cols,
             rows,
-            depth: depth_view(device, sw, sh, false),
+            depth,
+            backs,
             scene_color,
             aux,
             cells,
@@ -877,7 +928,7 @@ fn fullscreen_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     group: &wgpu::BindGroupLayout,
-    format: wgpu::TextureFormat,
+    formats: &[wgpu::TextureFormat],
     name: &str,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -886,6 +937,16 @@ fn fullscreen_pipeline(
         immediate_size: 0,
     });
     let fs = format!("fs_{name}");
+    let targets: Vec<_> = formats
+        .iter()
+        .map(|&format| {
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })
+        })
+        .collect();
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(name),
         layout: Some(&layout),
@@ -902,11 +963,7 @@ fn fullscreen_pipeline(
             module: shader,
             entry_point: Some(&fs),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &targets,
         }),
         multiview_mask: None,
         cache: None,
