@@ -4,6 +4,8 @@
 use charcoal_core::InputFrame;
 use charcoal_renderer::Text;
 
+use crate::hud::clock;
+use crate::profile::Profile;
 use crate::rules::Rules;
 use crate::runner::{CROUCH_BIT, JUMP_BIT};
 
@@ -11,6 +13,7 @@ use crate::runner::{CROUCH_BIT, JUMP_BIT};
 pub enum Screen {
     Title,
     Controllers,
+    Records,
     Playing,
     Paused,
 }
@@ -31,6 +34,8 @@ const MODES: [(&str, Rules); 4] = [
     ("SERIES, BEST OF 3", Rules::series(3)),
     ("SERIES, BEST OF 5", Rules::series(5)),
 ];
+/// The title items after the modes.
+const EXTRAS: [&str; 3] = ["CONTROLLERS", "RECORDS", "QUIT"];
 const PAUSE: [&str; 4] = ["RESUME", "RESTART MATCH", "CONTROLLERS", "QUIT TO TITLE"];
 
 const UP: u8 = 1;
@@ -116,9 +121,9 @@ impl Menu {
         let hit = |bits: u8| pressed & bits != 0;
 
         let items = match self.screen {
-            Screen::Title => MODES.len() + 2,
+            Screen::Title => MODES.len() + EXTRAS.len(),
             Screen::Paused => PAUSE.len(),
-            Screen::Playing | Screen::Controllers => 1,
+            Screen::Playing | Screen::Controllers | Screen::Records => 1,
         };
         if hit(UP) {
             self.selected = (self.selected + items - 1) % items;
@@ -157,6 +162,11 @@ impl Menu {
                     self.go(self.back_to);
                 }
             }
+            Screen::Records => {
+                if hit(ESCAPE | START | BACK | CONFIRM) {
+                    self.go(Screen::Title);
+                }
+            }
             Screen::Title => {
                 if hit(ESCAPE) {
                     return Some(Command::Quit);
@@ -166,10 +176,11 @@ impl Menu {
                         self.go(Screen::Playing);
                         return Some(Command::Start(*rules));
                     }
-                    if self.selected > MODES.len() {
-                        return Some(Command::Quit);
+                    match self.selected - MODES.len() {
+                        0 => self.controllers(),
+                        1 => self.go(Screen::Records),
+                        _ => return Some(Command::Quit),
                     }
-                    self.controllers();
                 }
             }
         }
@@ -208,7 +219,7 @@ impl Menu {
     }
 
     /// The menu's text for a grid `cols` wide; nothing while playing.
-    pub fn text(&self, cols: u32, colors: [[f32; 4]; 2]) -> Vec<Text> {
+    pub fn text(&self, cols: u32, colors: [[f32; 4]; 2], profile: &Profile) -> Vec<Text> {
         let mut out = Vec::new();
         let mut line = |row: i32, s: String, color| {
             let s = format!(" {s} ");
@@ -225,15 +236,41 @@ impl Menu {
             Screen::Playing => return out,
             Screen::Title => {
                 line(top, "C H A R C O A L".into(), WHITE);
-                MODES
-                    .iter()
-                    .map(|m| m.0)
-                    .chain(["CONTROLLERS", "QUIT"])
-                    .collect()
+                MODES.iter().map(|m| m.0).chain(EXTRAS).collect()
             }
             Screen::Paused => {
                 line(top, "PAUSED".into(), WHITE);
                 PAUSE.to_vec()
+            }
+            Screen::Records => {
+                line(top, "RECORDS".into(), WHITE);
+                let [a, b] = &profile.players;
+                let tag = |t: Option<u16>| t.map_or(String::from("-"), clock);
+                let rows = [
+                    ("", "P1".into(), "P2".into()),
+                    ("MATCHES WON", a.matches.to_string(), b.matches.to_string()),
+                    ("SERIES WON", a.series.to_string(), b.series.to_string()),
+                    ("FASTEST TAG", tag(a.fastest_tag), tag(b.fastest_tag)),
+                    (
+                        "BEST STREAK",
+                        a.best_streak.to_string(),
+                        b.best_streak.to_string(),
+                    ),
+                    (
+                        "MOST NEAR MISSES",
+                        a.near_misses.to_string(),
+                        b.near_misses.to_string(),
+                    ),
+                ];
+                for (i, (label, a, b)) in rows.into_iter().enumerate() {
+                    line(
+                        top + 2 + i as i32,
+                        format!("{label:<17}{a:>8}{b:>8}"),
+                        WHITE,
+                    );
+                }
+                line(top + 9, "JUMP: BACK".into(), DIM);
+                return out;
             }
             Screen::Controllers => {
                 line(top, "CONTROLLERS".into(), WHITE);
@@ -321,6 +358,28 @@ mod tests {
     }
 
     #[test]
+    fn records_screen_shows_the_profile() {
+        let mut m = Menu::new(Screen::Title);
+        tap(&mut m, stick(0, 127));
+        tap(&mut m, stick(0, 127));
+        tap(&mut m, button(JUMP_BIT));
+        assert_eq!(m.screen(), Screen::Records);
+        let mut p = Profile::default();
+        p.players[0].matches = 12;
+        p.players[1].fastest_tag = Some(150);
+        let shown = m.text(40, [WHITE; 2], &p);
+        for want in [
+            " MATCHES WON            12       0 ",
+            " FASTEST TAG             -  0:02.5 ",
+        ] {
+            assert!(shown.iter().any(|t| t.text == want), "{want:?}: {shown:?}");
+        }
+        assert!(shown.iter().all(|t| t.col >= 0), "fits 40 columns");
+        assert_eq!(escape(&mut m), None);
+        assert_eq!(m.screen(), Screen::Title);
+    }
+
+    #[test]
     fn a_held_stick_moves_once() {
         let mut m = Menu::new(Screen::Title);
         for _ in 0..30 {
@@ -368,7 +427,7 @@ mod tests {
             false,
         );
         assert_eq!((m.player(3), m.player(5)), (Some(0), Some(1)));
-        let shown = m.text(160, [WHITE; 2]);
+        let shown = m.text(160, [WHITE; 2], &Profile::default());
         assert!(shown.iter().any(|t| t.text == " PAD 1: < P1 > "));
         m.update(&[], &[(3, button(CROUCH_BIT)), (5, IDLE)], false, false);
         assert_eq!(m.screen(), Screen::Paused);

@@ -44,7 +44,7 @@ Every match is already a deterministic input replay of a few kilobytes, which ma
 
 ## Loop 4: the long term (mastery and identity)
 
-- **Records:** personal bests per arena and mode, the couch head-to-head record, and circuit progress, in a local profile.
+- **Records:** personal bests (now per player: fastest tag, best streak, most near misses in a match; per arena once there are more), the couch head-to-head record, and circuit progress, in a local profile.
 - **Cosmetic unlocks earned by playing,** never bought (pay once): runner colours, glyph styles, trail characters, tag effects. They fit the glyph look and cost little to make. Nothing that changes how a runner moves or tags: the game is a fair 1v1.
 - **Arena variety:** the 8 x 8 m variant and new layouts keep routes fresh; the arena editor (M9) could later let players build their own.
 
@@ -58,7 +58,7 @@ Every match is already a deterministic input replay of a few kilobytes, which ma
 
 1. **Done:** rematch, streaks on the HUD, near-miss feedback and the post-match summary: cheap, and they make couch play sticky now.
 2. **Done:** title screen, mode select (quick, standard, series), controller assignment and pause.
-3. Local profile with records and the head-to-head record.
+3. **Done:** local profile with records and the head-to-head record.
 4. Runner cam: a perspective camera at a runner's head for replays and the post-match summary (the tag, or the last-second escape, from the evader's eyes). Render-side only: no sim or input change, so replays stay valid.
 5. First-person prototype in the training course (practice, one player), to judge the feel. It is an experiment, not a play mode: first person hides the chaser behind the evader, needs split screen for couch play, and free look needs a yaw in `InputFrame` (a replay format change). Adopting it as a mode needs its own ADR.
 6. Then VS CPU (M6), so a solo player always has an opponent.

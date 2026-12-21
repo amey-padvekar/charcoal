@@ -18,7 +18,7 @@
 mod reload;
 
 use std::error::Error;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use charcoal_core::{FixedClock, InputFrame, Simulation};
@@ -29,6 +29,7 @@ use charcoal_renderer::{Instance, Line, Look, MeshId, Renderer, Scene, Sun};
 use chase::arena::{Arena, GREYBOX, TRAINING};
 use chase::mannequin;
 use chase::menu::{Command, Menu, Screen};
+use chase::profile::{self, Profile};
 use chase::rules::{Match, Phase, Rules};
 use chase::runner::{
     ACTION_BIT, CROUCH_BIT, JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT,
@@ -208,6 +209,9 @@ struct Game {
     prev: SimState,
     sim: ChaseSim,
     menu: Menu,
+    profile: Profile,
+    /// Saves the profile; none if it has nowhere safe to go.
+    saver: Option<Sender<Profile>>,
     /// Buttons still held from a menu, per player: ignored until released,
     /// so the press that resumes the game is not also a jump.
     ignored: [u16; 2],
@@ -321,7 +325,15 @@ impl App for Game {
             if self.sim.state.tagged && !self.prev.tagged {
                 tracing::info!(tick = self.sim.state.tick, "tag");
             }
-            log_match(&self.prev.game, &self.sim.state.game);
+            let (before, now) = (&self.prev.game, &self.sim.state.game);
+            log_match(before, now);
+            if let Some(rules) = self.sim.rules()
+                && self.profile.record(before, now, rules)
+                && let Some(saver) = &self.saver
+            {
+                // Fails only if the saver thread died; play on without it.
+                let _ = saver.send(self.profile.clone());
+            }
         }
 
         let (Some(renderer), Some((bone_meshes, ring_mesh))) = (&mut self.renderer, &self.meshes)
@@ -421,9 +433,9 @@ impl App for Game {
             Screen::Playing | Screen::Paused => {
                 chase::hud::hud(&self.sim.state, self.sim.rules(), cols, RUNNER_COLORS)
             }
-            Screen::Title | Screen::Controllers => Vec::new(),
+            Screen::Title | Screen::Controllers | Screen::Records => Vec::new(),
         };
-        text.extend(self.menu.text(cols, RUNNER_COLORS));
+        text.extend(self.menu.text(cols, RUNNER_COLORS, &self.profile));
         let scene = Scene {
             text: &text,
             clear: CLEAR,
@@ -501,7 +513,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     let tuning_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/tuning.ron");
     let spawns: Vec<Vec3> = arena.spawns.iter().map(|&p| Vec3::from(p)).collect();
     let (focus, zoom) = view::follow_region(&arena, &spawns);
+    let path = charcoal_platform::data_dir("Charcoal").map(|d| d.join("profile.ron"));
+    let (profile, saver) = match path.map(|p| (profile::load(&p), p)) {
+        Some((Ok(profile), path)) => (profile, Some(profile::saver(path))),
+        Some((Err(e), path)) => {
+            tracing::warn!("records will not be saved: {}: {e}", path.display());
+            (Profile::default(), None)
+        }
+        None => {
+            tracing::warn!("records will not be saved: no user data directory");
+            (Profile::default(), None)
+        }
+    };
     let game = Game {
+        profile,
+        saver,
         tuning: tuning_path.exists().then(|| reload::watch(tuning_path)),
         collider_lines: view::collider_lines(&world),
         world,

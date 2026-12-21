@@ -130,6 +130,21 @@ impl Keyboard {
     }
 }
 
+/// Where this system keeps an app's per-user files, such as saves. The
+/// directory may not exist yet. `None` if the system does not say.
+pub fn data_dir(app: &str) -> Option<std::path::PathBuf> {
+    let env = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    let base = if cfg!(target_os = "windows") {
+        env("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map(|h| h.join("Library/Application Support"))
+    } else {
+        env("XDG_DATA_HOME").or_else(|| env("HOME").map(|h| h.join(".local/share")))
+    };
+    // An empty or relative value would put saves in the working directory.
+    base.filter(|b| b.is_absolute()).map(|b| b.join(app))
+}
+
 /// Whether the app wants to keep running after a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {

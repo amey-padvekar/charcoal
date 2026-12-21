@@ -29,7 +29,7 @@ fn text(col: i32, row: i32, s: impl Into<String>, color: [f32; 4]) -> Text {
 }
 
 /// Seconds as `m:ss.s`.
-fn clock(ticks: u16) -> String {
+pub(crate) fn clock(ticks: u16) -> String {
     let tenths = u32::from(ticks) * 10 / u32::from(TICKS_PER_SECOND);
     format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
 }

@@ -10,6 +10,7 @@ pub mod arena;
 pub mod hud;
 pub mod mannequin;
 pub mod menu;
+pub mod profile;
 pub mod rules;
 pub mod runner;
 pub mod tag;
