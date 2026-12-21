@@ -1,7 +1,7 @@
 //! Hand tag volumes (M4): the chaser tags the evader when a hand touches
 //! the evader's body. Checked every fixed step, in the simulation.
 //!
-//! Placeholder sockets until M6: the hands are the mannequin's hand tips,
+//! The hands are the mannequin's hand tips,
 //! posed from sim state with deterministic math. Each hand is a sphere
 //! swept from its last position, so a fast swing cannot pass through.
 

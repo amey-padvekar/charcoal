@@ -217,6 +217,7 @@ struct Game {
     sim: ChaseSim,
     menu: Menu,
     runner_cam: RunnerCam,
+    blends: [mannequin::Blend; 2],
     /// The output and each `Kind`'s sound; none without an audio device.
     audio: Option<(Audio, Vec<Sound>)>,
     muted: bool,
@@ -435,8 +436,12 @@ impl App for Game {
             if unseen == Some(i) {
                 continue;
             }
-            // Pose and heading come from the newer tick: they are not interpolated.
-            let pose = mannequin::pose(b, b.phase, tuning);
+            // Heading and move come from the newer tick: they are not interpolated.
+            // The run cycle moves on with the body, or planted feet would slide.
+            let on = (b.phase - a.phase).rem_euclid(1.0);
+            let on = if on > 0.5 { 0.0 } else { on };
+            let pose = mannequin::pose(b, (a.phase + on * alpha).fract(), tuning);
+            let pose = self.blends[i].next(b, pose, dt.as_secs_f32());
             runners.extend(
                 mannequin::transforms(b, at, &pose)
                     .into_iter()
@@ -692,6 +697,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }),
         ignored: [0; 2],
         runner_cam: RunnerCam::default(),
+        blends: Default::default(),
         audio,
         muted: false,
         cpu: None,
