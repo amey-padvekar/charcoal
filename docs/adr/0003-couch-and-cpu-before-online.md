@@ -25,7 +25,7 @@ Rollback stays in scope (ADR-0001). Its foundations are already in place: the si
    | --- | --- |
    | M5 Game loop (couch) | Title and mode select (quick, standard, series), controller assignment, pause, rematch, streaks, near-miss feedback, post-match summary, local profile, runner cam for replays, first-person prototype (added 2026-12-20) |
    | M6 VS CPU | CPU chaser and evader on parkour routes, three difficulties (old M7) |
-   | M7 Characters, animation and sound | Old M6 |
+   | M7 Characters, animation and sound | Old M6, with a figure built in code instead of a GLB model (ADR-0004) |
    | M8 Solo progression | Time trials with ghosts, daily challenge, CPU circuit, highlights, cosmetic unlocks |
    | M9 Arena tools | Arena editor and 3 arenas plus the 8 x 8 m variant (old M8) |
    | M10 Online rollback | Old M5, unchanged acceptance |

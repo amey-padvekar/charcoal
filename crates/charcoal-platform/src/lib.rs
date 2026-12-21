@@ -97,6 +97,7 @@ pub enum Key {
     C,
     F,
     V,
+    M,
     ControlRight,
     AltRight,
 }
@@ -124,6 +125,7 @@ impl Key {
             KeyCode::KeyC => Key::C,
             KeyCode::KeyF => Key::F,
             KeyCode::KeyV => Key::V,
+            KeyCode::KeyM => Key::M,
             KeyCode::ControlRight => Key::ControlRight,
             KeyCode::AltRight => Key::AltRight,
             _ => return None,

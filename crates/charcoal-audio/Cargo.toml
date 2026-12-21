@@ -1,0 +1,16 @@
+[package]
+name = "charcoal-audio"
+description = "Charcoal audio: plays short sounds from memory, over kira."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The chosen audio library (ARCHITECTURE.md). Only device output: no file
+# decoders until the game ships audio files.
+kira = { version = "0.12.6", default-features = false, features = ["cpal"] }
+tracing = "0.1.45"
+
+[lints]
+workspace = true

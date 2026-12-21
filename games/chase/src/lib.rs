@@ -17,6 +17,7 @@ pub mod profile;
 pub mod rules;
 pub mod runner;
 pub mod runner_cam;
+pub mod sound;
 pub mod tag;
 pub mod view;
 

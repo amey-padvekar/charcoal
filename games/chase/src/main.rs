@@ -10,7 +10,7 @@
 //! camera 90 degrees left or right (ADR-0002); they go through player 1's
 //! input, so replays keep them. The orbit animates on the render side only.
 //! G switches between the glyph and lit looks; F1 toggles the collider
-//! overlay. In the training course V switches to the first-person prototype
+//! overlay; M turns sound off and on. In the training course V switches to the first-person prototype
 //! (mouse, arrows or right stick look). The game opens on the title screen; Escape or a pad's Start
 //! pauses, and Escape on the title quits (`chase::menu`). The simulation ticks at a fixed 60 Hz; drawing
 //! interpolates between the last two ticks. Frame rate is logged once a
@@ -22,6 +22,7 @@ use std::error::Error;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
+use charcoal_audio::{Audio, Playback, Sound};
 use charcoal_core::{FixedClock, InputFrame, Simulation};
 use charcoal_math::{Vec2, Vec3};
 use charcoal_physics::StaticWorld;
@@ -40,6 +41,7 @@ use chase::runner::{
     VIEW_RIGHT_BIT, view_yaw,
 };
 use chase::runner_cam::{self, RunnerCam};
+use chase::sound::{self, Cue, Kind};
 use chase::view;
 use chase::{ChaseSim, SimState};
 
@@ -193,7 +195,7 @@ struct Game {
     show_colliders: bool,
     look: Look,
     /// Keys held last frame, for press edges.
-    was_down: [bool; 3],
+    was_down: [bool; 4],
     /// Current opacity of each obstacle, eased toward its target every frame.
     fade: Vec<f32>,
     sun: Sun,
@@ -215,6 +217,9 @@ struct Game {
     sim: ChaseSim,
     menu: Menu,
     runner_cam: RunnerCam,
+    /// The output and each `Kind`'s sound; none without an audio device.
+    audio: Option<(Audio, Vec<Sound>)>,
+    muted: bool,
     /// Plays runner 2 in a VS CPU match.
     cpu: Option<Cpu>,
     /// Player 1's look, while in first person (practice only).
@@ -265,7 +270,7 @@ impl App for Game {
     }
 
     fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad], mouse: [f32; 2]) -> Flow {
-        let down = [Key::F1, Key::G, Key::V].map(|k| keys.is_down(k));
+        let down = [Key::F1, Key::G, Key::V, Key::M].map(|k| keys.is_down(k));
         let pressed = |i: usize| down[i] && !self.was_down[i];
         if pressed(0) {
             self.show_colliders = !self.show_colliders;
@@ -282,6 +287,9 @@ impl App for Game {
                 None => Some(FirstPerson::new(r, runner::forward(r))),
                 Some(_) => None,
             };
+        }
+        if pressed(3) {
+            self.muted = !self.muted;
         }
         self.was_down = down;
 
@@ -376,6 +384,9 @@ impl App for Game {
             self.sim.step(&inputs);
             if self.sim.state.tagged && !self.prev.tagged {
                 tracing::info!(tick = self.sim.state.tick, "tag");
+            }
+            for cue in sound::cues(&self.prev, &self.sim.state, self.sim.rules()) {
+                self.play(cue);
             }
             let (before, now) = (&self.prev.game, &self.sim.state.game);
             log_match(before, now);
@@ -555,6 +566,28 @@ impl App for Game {
     }
 }
 
+impl Game {
+    fn play(&mut self, cue: Cue) {
+        let Some((audio, sounds)) = self.audio.as_mut().filter(|_| !self.muted) else {
+            return;
+        };
+        let mut p = Playback {
+            gain: cue.gain,
+            ..Playback::default()
+        };
+        if let Some(i) = cue.runner {
+            // From where the runner is on screen, and a little lower for
+            // player 2, so they can be told apart.
+            let (right, _) = runner::view_basis(self.sim.state.view);
+            let aside = (self.sim.state.runners[i].feet - self.focus).dot(right);
+            p.pan = (aside / self.zoom * 0.7).clamp(-0.7, 0.7);
+            p.pitch = [1.0, 0.88][i];
+        }
+        let n = Kind::ALL.iter().position(|k| *k == cue.kind);
+        audio.play(&sounds[n.expect("ALL has every kind")], p);
+    }
+}
+
 /// Logs chase starts and ends, the result and rematches.
 fn log_match(before: &Match, now: &Match) {
     let runner = |i: u8| if i == 0 { "P1" } else { "P2" };
@@ -607,6 +640,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let tuning_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/tuning.ron");
     let spawns: Vec<Vec3> = arena.spawns.iter().map(|&p| Vec3::from(p)).collect();
     let (focus, zoom) = view::follow_region(&arena, &spawns);
+    let audio = match Audio::new() {
+        Ok(audio) => {
+            let make = |k| Sound::from_samples(sound::RATE, &sound::samples(k));
+            Some((audio, Kind::ALL.map(make).to_vec()))
+        }
+        Err(e) => {
+            tracing::warn!("no sound: {e}");
+            None
+        }
+    };
     let path = charcoal_platform::data_dir("Charcoal").map(|d| d.join("profile.ron"));
     let (profile, saver) = match path.map(|p| (profile::load(&p), p)) {
         Some((Ok(profile), path)) => (profile, Some(profile::saver(path))),
@@ -627,7 +670,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         world,
         show_colliders: false,
         look: Look::default(),
-        was_down: [false; 3],
+        was_down: [false; 4],
         fade: vec![1.0; arena.obstacles.len()],
         sun: view::sun(&arena),
         yaw: view_yaw(arena.view),
@@ -649,6 +692,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }),
         ignored: [0; 2],
         runner_cam: RunnerCam::default(),
+        audio,
+        muted: false,
         cpu: None,
         first_person: None,
         window: None,
