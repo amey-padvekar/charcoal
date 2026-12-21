@@ -7,6 +7,7 @@
 //! snapshots, and the static world and tuning stay outside it.
 
 pub mod arena;
+pub mod first_person;
 pub mod hud;
 pub mod mannequin;
 pub mod menu;

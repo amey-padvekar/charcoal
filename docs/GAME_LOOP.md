@@ -60,5 +60,5 @@ Every match is already a deterministic input replay of a few kilobytes, which ma
 2. **Done:** title screen, mode select (quick, standard, series), controller assignment and pause.
 3. **Done:** local profile with records and the head-to-head record.
 4. **Done:** runner cam: the last 4 s of a match replay behind the post-match summary (the tag, or the last-second escape), from the evader's eyes, looking back at the chaser. Render-side only: no sim or input change, so replays stay valid.
-5. First-person prototype in the training course (practice, one player), to judge the feel. It is an experiment, not a play mode: first person hides the chaser behind the evader, needs split screen for couch play, and free look needs a yaw in `InputFrame` (a replay format change). Adopting it as a mode needs its own ADR.
+5. **Built, waiting for a playtest:** first-person prototype in the training course (practice, one player; V switches), to judge the feel. It is an experiment, not a play mode: first person hides the chaser behind the evader, and needs split screen for couch play. Free look needs no change to `InputFrame`: the look turns the stick before input is sampled, outside the sim. Adopting it as a mode needs its own ADR.
 6. Then VS CPU (M6), so a solo player always has an opponent.

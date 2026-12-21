@@ -85,8 +85,11 @@ pub fn hud(s: &SimState, rules: Option<&Rules>, cols: u32, colors: [[f32; 4]; 2]
     out.push(text(at(WIDTH - 1 - time.len()), 1, time, time_color));
 
     // Row 2: roles, then which chase.
-    let roles = format!("{} CHASES {}", name(chaser), name(evader));
-    out.push(text(at(1), 2, roles, colors[usize::from(chaser)]));
+    // Once the match is over the roles may already have swapped.
+    if !matches!(g.phase, Phase::Over { .. }) {
+        let roles = format!("{} CHASES {}", name(chaser), name(evader));
+        out.push(text(at(1), 2, roles, colors[usize::from(chaser)]));
+    }
     let which = if g.sudden_death.is_some() {
         String::from("SUDDEN DEATH")
     } else {
@@ -242,6 +245,7 @@ mod tests {
             h.contains("SUDDEN DEATH") && h.contains("P1 WINS 3-2"),
             "{h}"
         );
+        assert!(!h.contains("CHASES"), "{h}");
         for want in ["FASTEST TAG       0:02.5       -", "JUMP: REMATCH"] {
             assert!(h.contains(want), "{want:?} missing from {h}");
         }

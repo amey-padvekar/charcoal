@@ -6,16 +6,17 @@
 
 use std::error::Error;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::WindowId;
+use winit::window::{CursorGrabMode, WindowId};
 
 pub struct WindowConfig {
     pub title: String,
@@ -26,25 +27,50 @@ pub struct WindowConfig {
 
 /// A handle to the game window. Cheap to clone.
 #[derive(Clone, Debug)]
-pub struct Window(Arc<winit::window::Window>);
+pub struct Window {
+    inner: Arc<winit::window::Window>,
+    mouse_captured: Arc<AtomicBool>,
+}
 
 impl Window {
     /// Drawable size in physical pixels.
     pub fn size(&self) -> (u32, u32) {
-        let s = self.0.inner_size();
+        let s = self.inner.inner_size();
         (s.width, s.height)
+    }
+
+    /// Hides the mouse pointer and keeps it in the window, for looking
+    /// around. Only while the window has focus, so call it every frame with
+    /// what the game wants; it does nothing when that has not changed.
+    pub fn capture_mouse(&self, on: bool) {
+        let on = on && self.inner.has_focus();
+        if self.mouse_captured.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        let grabbed = if on {
+            // Not every system can lock the pointer in place.
+            self.inner
+                .set_cursor_grab(CursorGrabMode::Locked)
+                .or_else(|_| self.inner.set_cursor_grab(CursorGrabMode::Confined))
+        } else {
+            self.inner.set_cursor_grab(CursorGrabMode::None)
+        };
+        if let Err(e) = grabbed {
+            tracing::warn!("mouse capture: {e}");
+        }
+        self.inner.set_cursor_visible(!on);
     }
 }
 
 impl HasWindowHandle for Window {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        self.0.window_handle()
+        self.inner.window_handle()
     }
 }
 
 impl HasDisplayHandle for Window {
     fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        self.0.display_handle()
+        self.inner.display_handle()
     }
 }
 
@@ -70,6 +96,7 @@ pub enum Key {
     G,
     C,
     F,
+    V,
     ControlRight,
     AltRight,
 }
@@ -96,6 +123,7 @@ impl Key {
             KeyCode::KeyG => Key::G,
             KeyCode::KeyC => Key::C,
             KeyCode::KeyF => Key::F,
+            KeyCode::KeyV => Key::V,
             KeyCode::ControlRight => Key::ControlRight,
             KeyCode::AltRight => Key::AltRight,
             _ => return None,
@@ -159,8 +187,9 @@ pub trait App {
     /// Drawable size changed, in physical pixels. May be 0 when minimized.
     fn resized(&mut self, width: u32, height: u32);
     /// Called once per displayed frame, with the keys held and each
-    /// connected gamepad, in the order they connected.
-    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad]) -> Flow;
+    /// connected gamepad, in the order they connected. `mouse` is how far the
+    /// mouse moved since the last frame (+x right, +y down).
+    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad], mouse: [f32; 2]) -> Flow;
 }
 
 /// Opens the window and runs `app` until it exits or the window closes.
@@ -172,6 +201,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Box<dyn Error>> {
         app,
         window: None,
         keys: Keyboard::default(),
+        mouse: [0.0; 2],
         pads: gamepad::Pads::new(),
         error: None,
     };
@@ -188,6 +218,7 @@ struct Runner<A> {
     app: A,
     window: Option<Window>,
     keys: Keyboard,
+    mouse: [f32; 2],
     pads: gamepad::Pads,
     error: Option<Box<dyn Error>>,
 }
@@ -201,7 +232,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
             .with_title(self.config.title.clone())
             .with_inner_size(LogicalSize::new(self.config.width, self.config.height));
         let window = match event_loop.create_window(attrs) {
-            Ok(w) => Window(Arc::new(w)),
+            Ok(w) => Window {
+                inner: Arc::new(w),
+                mouse_captured: Arc::default(),
+            },
             Err(e) => {
                 self.error = Some(e.into());
                 event_loop.exit();
@@ -223,7 +257,13 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.app.resized(size.width, size.height),
             // Released keys are missed while unfocused; drop them so nothing sticks.
-            WindowEvent::Focused(false) => self.keys = Keyboard::default(),
+            WindowEvent::Focused(false) => {
+                self.keys = Keyboard::default();
+                // Here too: an unfocused window may not get another frame.
+                if let Some(w) = &self.window {
+                    w.capture_mouse(false);
+                }
+            }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -239,7 +279,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.pads.poll();
-                if self.app.frame(&self.keys, &self.pads.now) == Flow::Exit {
+                if self
+                    .app
+                    .frame(&self.keys, &self.pads.now, std::mem::take(&mut self.mouse))
+                    == Flow::Exit
+                {
                     event_loop.exit();
                 }
             }
@@ -247,9 +291,16 @@ impl<A: App> ApplicationHandler for Runner<A> {
         }
     }
 
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
+            self.mouse[0] += x as f32;
+            self.mouse[1] += y as f32;
+        }
+    }
+
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
         if let Some(w) = &self.window {
-            w.0.request_redraw();
+            w.inner.request_redraw();
         }
     }
 }

@@ -70,6 +70,8 @@ pub struct Gamepad {
     pub id: usize,
     /// Left stick, each axis -1..1, +y up; small values are already zero.
     pub stick: [f32; 2],
+    /// Right stick, the same way.
+    pub look: [f32; 2],
     down: u16,
 }
 
@@ -79,6 +81,7 @@ impl Gamepad {
         Gamepad {
             id: 0,
             stick,
+            look: [0.0; 2],
             down: down.iter().fold(0, |d, b| d | b.bit()),
         }
     }
@@ -151,6 +154,10 @@ impl Pads {
             self.now.push(Gamepad {
                 id: id.into(),
                 stick: dead_zone([axis(gilrs::Axis::LeftStickX), axis(gilrs::Axis::LeftStickY)]),
+                look: dead_zone([
+                    axis(gilrs::Axis::RightStickX),
+                    axis(gilrs::Axis::RightStickY),
+                ]),
                 down,
             });
         }

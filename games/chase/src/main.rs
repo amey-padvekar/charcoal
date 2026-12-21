@@ -10,7 +10,8 @@
 //! camera 90 degrees left or right (ADR-0002); they go through player 1's
 //! input, so replays keep them. The orbit animates on the render side only.
 //! G switches between the glyph and lit looks; F1 toggles the collider
-//! overlay. The game opens on the title screen; Escape or a pad's Start
+//! overlay. In the training course V switches to the first-person prototype
+//! (mouse, arrows or right stick look). The game opens on the title screen; Escape or a pad's Start
 //! pauses, and Escape on the title quits (`chase::menu`). The simulation ticks at a fixed 60 Hz; drawing
 //! interpolates between the last two ticks. Frame rate is logged once a
 //! second; `CHARCOAL_VSYNC=0` turns vsync off to show the real frame cost.
@@ -22,18 +23,19 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use charcoal_core::{FixedClock, InputFrame, Simulation};
-use charcoal_math::Vec3;
+use charcoal_math::{Vec2, Vec3};
 use charcoal_physics::StaticWorld;
 use charcoal_platform::{App, Button, Flow, Gamepad, Key, Keyboard, Window, WindowConfig};
-use charcoal_renderer::{Camera, Instance, Line, Look, MeshId, Renderer, Scene, Sun};
+use charcoal_renderer::{Camera, Instance, Line, Look, MeshId, Renderer, Scene, Sun, Text};
 use chase::arena::{Arena, GREYBOX, TRAINING};
+use chase::first_person::FirstPerson;
 use chase::mannequin;
 use chase::menu::{Command, Menu, Screen};
 use chase::profile::{self, Profile};
 use chase::rules::{Match, Phase, Rules};
 use chase::runner::{
-    ACTION_BIT, CROUCH_BIT, JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT, VIEW_RIGHT_BIT,
-    view_yaw,
+    self, ACTION_BIT, CROUCH_BIT, JUMP_BIT, SPRINT_BIT, TUNING, Tuning, VIEW_LEFT_BIT,
+    VIEW_RIGHT_BIT, view_yaw,
 };
 use chase::runner_cam::{self, RunnerCam};
 use chase::view;
@@ -189,7 +191,7 @@ struct Game {
     show_colliders: bool,
     look: Look,
     /// Keys held last frame, for press edges.
-    was_down: [bool; 2],
+    was_down: [bool; 3],
     /// Current opacity of each obstacle, eased toward its target every frame.
     fade: Vec<f32>,
     sun: Sun,
@@ -211,6 +213,9 @@ struct Game {
     sim: ChaseSim,
     menu: Menu,
     runner_cam: RunnerCam,
+    /// Player 1's look, while in first person (practice only).
+    first_person: Option<FirstPerson>,
+    window: Option<Window>,
     profile: Profile,
     /// Saves the profile; none if it has nowhere safe to go.
     saver: Option<Sender<Profile>>,
@@ -222,6 +227,7 @@ struct Game {
 impl App for Game {
     fn start(&mut self, window: Window) -> Result<(), Box<dyn Error>> {
         let (w, h) = window.size();
+        self.window = Some(window.clone());
         let mut renderer = Renderer::new(window, w, h, &view::glyph_materials())?;
         self.statics = view::arena_parts(&self.arena)
             .into_iter()
@@ -254,8 +260,8 @@ impl App for Game {
         }
     }
 
-    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad]) -> Flow {
-        let down = [keys.is_down(Key::F1), keys.is_down(Key::G)];
+    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad], mouse: [f32; 2]) -> Flow {
+        let down = [Key::F1, Key::G, Key::V].map(|k| keys.is_down(k));
         let pressed = |i: usize| down[i] && !self.was_down[i];
         if pressed(0) {
             self.show_colliders = !self.show_colliders;
@@ -264,6 +270,13 @@ impl App for Game {
             self.look = match self.look {
                 Look::Glyph => Look::Lit,
                 Look::Lit => Look::Glyph,
+            };
+        }
+        if pressed(2) && self.sim.rules().is_none() {
+            let r = &self.sim.state.runners[0];
+            self.first_person = match self.first_person {
+                None => Some(FirstPerson::new(r, runner::forward(r))),
+                Some(_) => None,
             };
         }
         self.was_down = down;
@@ -297,7 +310,10 @@ impl App for Game {
             Some(Command::Start(rules)) => {
                 match ChaseSim::new_match(&self.arena, self.sim.tuning().clone(), new_seed(), rules)
                 {
-                    Ok(sim) => self.sim = sim,
+                    Ok(sim) => {
+                        self.sim = sim;
+                        self.first_person = None;
+                    }
                     Err(e) => {
                         tracing::error!("cannot start the match: {e}");
                         return Flow::Exit;
@@ -312,6 +328,24 @@ impl App for Game {
             }
         }
         let playing = self.menu.screen() == Screen::Playing;
+        if let Some(w) = &self.window {
+            w.capture_mouse(playing && self.first_person.is_some());
+        }
+        if let (true, Some(fp)) = (playing, &mut self.first_person) {
+            // One player: every pad is player 1, and the arrows look around.
+            let axis = |neg, pos| f32::from(keys.is_down(pos)) - f32::from(keys.is_down(neg));
+            let arrows = Vec2::new(axis(Key::Left, Key::Right), axis(Key::Down, Key::Up));
+            let stick = pads.iter().fold(arrows, |s, p| s + Vec2::from(p.look));
+            fp.turn(
+                Vec2::from(mouse),
+                stick.clamp(Vec2::NEG_ONE, Vec2::ONE),
+                dt.as_secs_f32(),
+            );
+            let one = pad_inputs
+                .iter()
+                .fold(sample(keys, &PLAYER_1), |a, (_, f)| merge(a, *f));
+            inputs = [fp.steer(one, self.sim.state.view), InputFrame::default()];
+        }
         if !playing {
             self.ignored = [u16::MAX; 2];
             // Nothing moves, so there is nothing to interpolate.
@@ -353,7 +387,11 @@ impl App for Game {
             None
         };
         // The runner whose eyes the camera is at is not drawn.
-        let unseen = replay.is_some().then(|| self.runner_cam.evader());
+        let unseen = match &replay {
+            Some(_) => Some(self.runner_cam.evader()),
+            None => self.first_person.map(|_| 0),
+        };
+        let replaying = replay.is_some();
         let (from, to, alpha) = replay.unwrap_or((
             self.prev.runners,
             self.sim.state.runners,
@@ -450,13 +488,25 @@ impl App for Game {
             }
             Screen::Title | Screen::Controllers | Screen::Records => Vec::new(),
         };
+        if self.sim.rules().is_none() && self.menu.screen() == Screen::Playing {
+            text.push(Text {
+                col: 1,
+                row: -2,
+                text: " V: SWITCH VIEW ".into(),
+                color: [0.9, 0.9, 0.92, 1.0],
+            });
+        }
         text.extend(self.menu.text(cols, RUNNER_COLORS, &self.profile));
         let scene = Scene {
             text: &text,
             clear: CLEAR,
-            camera: match unseen {
-                Some(evader) => Camera::Perspective(runner_cam::camera(&to, &feet, evader)),
-                None => Camera::Ortho(camera),
+            camera: match (replaying, &mut self.first_person) {
+                (true, _) => {
+                    let evader = self.runner_cam.evader();
+                    Camera::Perspective(runner_cam::camera(&to, &feet, evader))
+                }
+                (_, Some(fp)) => Camera::Perspective(fp.camera(&to[0], feet[0], dt.as_secs_f32())),
+                _ => Camera::Ortho(camera),
             },
             sun,
             look: self.look,
@@ -551,7 +601,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         world,
         show_colliders: false,
         look: Look::default(),
-        was_down: [false; 2],
+        was_down: [false; 3],
         fade: vec![1.0; arena.obstacles.len()],
         sun: view::sun(&arena),
         yaw: view_yaw(arena.view),
@@ -573,6 +623,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }),
         ignored: [0; 2],
         runner_cam: RunnerCam::default(),
+        first_person: None,
+        window: None,
     };
     charcoal_platform::run(
         WindowConfig {
