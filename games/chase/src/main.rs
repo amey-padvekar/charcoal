@@ -217,7 +217,7 @@ const TRAINING_STAGE: usize = 1;
 /// The ladder level being played, or the one in the editor.
 const LEVEL_STAGE: usize = 2;
 
-const EDIT_KEYS: [(Key, Edit); 18] = [
+const EDIT_KEYS: [(Key, Edit); 20] = [
     (Key::Digit1, Edit::Tool(0)),
     (Key::Digit2, Edit::Tool(1)),
     (Key::Digit3, Edit::Tool(2)),
@@ -231,6 +231,8 @@ const EDIT_KEYS: [(Key, Edit); 18] = [
     (Key::Z, Edit::Undo),
     (Key::Y, Edit::Redo),
     (Key::C, Edit::Cpu),
+    (Key::Minus, Edit::Smaller),
+    (Key::Equal, Edit::Larger),
     (Key::Q, Edit::ViewLeft),
     (Key::E, Edit::ViewRight),
     (Key::Space, Edit::Test),
@@ -757,7 +759,7 @@ impl App for Game {
                 }
             }
             if let Some(o) = e.ghost() {
-                let p = view::obstacle_part(&o, tuning);
+                let p = view::obstacle_part(&o, &e.arena.obstacles, tuning);
                 let [r, g, b, _] = p.color;
                 instances.push(Instance {
                     mesh: self.uploaded.id(p.mesh, renderer),

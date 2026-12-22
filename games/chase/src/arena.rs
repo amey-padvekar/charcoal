@@ -139,6 +139,47 @@ impl Arena {
 }
 
 impl Obstacle {
+    pub fn half(&self) -> [f32; 3] {
+        let (Shape::Box { half } | Shape::Ramp { half }) = self.shape;
+        half
+    }
+
+    pub fn top(&self) -> f32 {
+        self.at[1] + self.half()[1]
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.at[1] - self.half()[1]
+    }
+
+    /// Half extents along x and z of the ground it takes up, as turned.
+    pub fn reach(&self) -> [f32; 2] {
+        let [x, _, z] = self.half();
+        let (s, c) = self.yaw_deg.to_radians().sin_cos();
+        [(x * c).abs() + (z * s).abs(), (z * c).abs() + (x * s).abs()]
+    }
+
+    /// Is part of one above part of the other?
+    pub fn overlaps(&self, o: &Obstacle) -> bool {
+        let (a, b) = (self.reach(), o.reach());
+        (self.at[0] - o.at[0]).abs() < a[0] + b[0] - 0.01
+            && (self.at[2] - o.at[2]).abs() < a[1] + b[1] - 0.01
+    }
+
+    /// Does this take up all the ground `o` does?
+    pub fn covers(&self, o: &Obstacle) -> bool {
+        let (a, b) = (self.reach(), o.reach());
+        (self.at[0] - o.at[0]).abs() + b[0] < a[0] + 0.01
+            && (self.at[2] - o.at[2]).abs() + b[1] < a[1] + 0.01
+    }
+
+    /// Does it stand on top of `o`?
+    pub fn rests_on(&self, o: &Obstacle) -> bool {
+        matches!(o.shape, Shape::Box { .. })
+            && (self.bottom() - o.top()).abs() < 0.05
+            && self.overlaps(o)
+    }
+
     pub fn collider(&self) -> StaticCollider {
         let shape = match self.shape {
             Shape::Box { half } => StaticShape::Box {

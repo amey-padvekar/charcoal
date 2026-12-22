@@ -226,6 +226,8 @@ pub struct Pose {
     pub ankles: [f32; 2],
     /// How far the hips sit below standing height, in metres (crouch, slide).
     pub drop: f32,
+    /// Turned away from the runner's facing about +Y (on screen only).
+    pub turn: f32,
 }
 
 /// How far a runner travels per full run cycle (two steps), in metres.
@@ -486,7 +488,7 @@ fn facing(r: &Runner) -> f32 {
 /// Each bone's joint frame in the world.
 fn joints(r: &Runner, feet: Vec3, p: &Pose) -> [Mat4; BONES] {
     let root = Mat4::from_rotation_translation(
-        Quat::from_rotation_y(facing(r)) * Quat::from_rotation_x(p.roll),
+        Quat::from_rotation_y(facing(r) + p.turn) * Quat::from_rotation_x(p.roll),
         feet - Vec3::Y * p.drop,
     );
     let mut turn = [Quat::IDENTITY; BONES];
@@ -510,45 +512,97 @@ fn joints(r: &Runner, feet: Vec3, p: &Pose) -> [Mat4; BONES] {
     out
 }
 
-/// Eases between poses on screen, so moves flow into each other. The tag
-/// volumes use the pose itself, which this reaches within a tenth of a second.
+/// Eases between poses on screen, so moves flow into each other: the body
+/// keeps the swing it had, and settles softly into the new move. The tag
+/// volumes use the pose itself, so the moves that reach out are the quickest.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Blend {
     move_now: u8,
+    /// The lean of the last pose asked for.
+    goal_lean: f32,
     shown: Pose,
+    /// How fast the shown pose changes, per second.
+    speed: Pose,
     /// What is left of the difference at the last change of move.
     behind: Pose,
+    behind_speed: Pose,
+    facing: f32,
+    turn: f32,
+    turn_speed: f32,
 }
 
 impl Blend {
     pub fn next(&mut self, r: &Runner, pose: Pose, dt: f32) -> Pose {
-        const RATE: f32 = 30.0;
-        let move_now = move_kind(r);
-        if move_now != self.move_now {
+        const TURN_RATE: f32 = 30.0;
+        if dt <= 0.0 {
+            return self.shown;
+        }
+        let (move_now, rate) = move_kind(r);
+        // Running into a wall stops a runner in one tick, in the same move.
+        let stopped = move_now == 0 && (pose.lean - self.goal_lean).abs() > 0.1;
+        self.goal_lean = pose.lean;
+        if move_now != self.move_now || stopped {
             self.move_now = move_now;
             self.behind = self.shown.plus(&pose, -1.0);
+            self.behind_speed = self.speed;
         }
-        self.behind = Pose::default().plus(&self.behind, (-RATE * dt).exp());
-        self.shown = pose.plus(&self.behind, 1.0);
-        self.shown
+        // A critically damped spring toward no difference, solved exactly, so
+        // it is the same at any frame rate.
+        let keep = (-rate * dt).exp();
+        let push = self.behind_speed.plus(&self.behind, rate);
+        self.behind = Pose::default().plus(&self.behind.plus(&push, dt), keep);
+        self.behind_speed = Pose::default().plus(&self.behind_speed.plus(&push, -rate * dt), keep);
+        let mut shown = pose.plus(&self.behind, 1.0);
+        // Momentum must not bend elbows and knees the wrong way,
+        for joint in shown.arms.iter_mut().chain(&mut shown.legs) {
+            joint[1] = joint[1].max(0.0);
+        }
+        // nor push a foot through the floor the new move stands on.
+        if r.grounded && r.path.is_none() {
+            let floor = pose.lowest_ankle().min(ANKLE);
+            shown.drop -= (floor - shown.lowest_ankle()).max(0.0);
+        }
+
+        // The facing flips in one tick on a wall-jump or a grab.
+        let facing = facing(r);
+        let turned = (facing - self.facing + PI).rem_euclid(TAU) - PI;
+        self.facing = facing;
+        self.turn -= turned;
+        let keep = (-TURN_RATE * dt).exp();
+        let push = self.turn_speed + TURN_RATE * self.turn;
+        self.turn = (self.turn + push * dt) * keep;
+        self.turn_speed = (self.turn_speed - TURN_RATE * push * dt) * keep;
+        shown.turn = self.turn;
+
+        self.speed = Pose::default().plus(&shown.plus(&self.shown, -1.0), 1.0 / dt);
+        self.shown = shown;
+        shown
     }
 }
 
-/// Which branch of [`pose`] a runner is in.
-fn move_kind(r: &Runner) -> u8 {
+/// Which branch of [`pose`] a runner is in, and how quickly the body gets
+/// into it: it is most of the way after 4 / rate seconds.
+fn move_kind(r: &Runner) -> (u8, f32) {
     match (r.hang, r.path, r.wall_run, r.action) {
-        (Some(_), ..) => 1,
+        (Some(_), ..) => (1, 22.0),
         (_, Some(p), ..) => match (p.kind, p.tick <= p.rise_ticks) {
-            (Move::Vault, _) => 2,
-            (Move::Climb, true) => 3,
-            (Move::Climb, false) => 4,
+            (Move::Vault, _) => (2, 26.0),
+            (Move::Climb, true) => (3, 22.0),
+            (Move::Climb, false) => (4, 20.0),
         },
-        (_, _, Some(_), _) => 5,
-        (_, _, _, Some(a)) => 6 + a.kind as u8,
-        _ if r.slide_ticks > 0 => 20,
-        _ if r.crouched && r.grounded => 21,
-        _ if !r.grounded => 22 + u8::from(r.velocity.y > 0.0),
-        _ => 0,
+        (_, _, Some(_), _) => (5, 18.0),
+        (_, _, _, Some(a)) => match a.kind {
+            ActionKind::Juke => (6, 26.0),
+            ActionKind::Lunge => (7, 30.0),
+            ActionKind::Recover => (8, 16.0),
+            ActionKind::Roll => (9, 22.0),
+            ActionKind::Stumble => (10, 18.0),
+        },
+        _ if r.slide_ticks > 0 => (20, 18.0),
+        _ if r.crouched && r.grounded => (21, 14.0),
+        _ if !r.grounded && r.velocity.y > 0.0 => (23, 20.0),
+        _ if !r.grounded => (22, 10.0),
+        _ => (0, 14.0),
     }
 }
 
@@ -564,7 +618,16 @@ impl Pose {
             legs: sides(self.legs, other.legs),
             ankles: pair(self.ankles, other.ankles),
             drop: self.drop + other.drop * k,
+            turn: self.turn,
         }
+    }
+
+    /// Height of the lower ankle above the feet's ground.
+    fn lowest_ankle(&self) -> f32 {
+        let ankle = |[swing, bend]: [f32; 2]| {
+            HIP - self.drop - LEG[0] * swing.cos() - LEG[1] * (swing - bend).cos()
+        };
+        ankle(self.legs[0]).min(ankle(self.legs[1]))
     }
 }
 
@@ -776,29 +839,157 @@ mod tests {
         }
     }
 
-    #[test]
-    fn blending_starts_where_it_was_and_arrives() {
-        let t = tuning();
-        let run = Runner {
+    /// A runner in each move that has a pose of its own.
+    fn every_move(t: &Tuning) -> Vec<(&'static str, Runner)> {
+        let still = Runner {
             grounded: true,
             ..Runner::default()
         };
-        let slide = Runner {
-            slide_ticks: 5,
+        let run = Runner {
+            velocity: Vec3::new(t.sprint_speed, 0.0, 0.0),
+            ..still
+        };
+        let air = |y| Runner {
+            grounded: false,
+            velocity: Vec3::new(t.sprint_speed, y, 0.0),
             ..run
         };
+        let act = |kind| Runner {
+            action: Some(crate::runner::Action { kind, ticks: 3 }),
+            ..run
+        };
+        let path = |kind, tick| Runner {
+            path: Some(crate::runner::PathMove {
+                kind,
+                from: Vec3::ZERO,
+                over: Vec3::new(0.0, 1.0, 0.0),
+                to: Vec3::new(1.0, 1.0, 0.0),
+                tick,
+                rise_ticks: 5,
+                ticks: 10,
+                exit: Vec3::ZERO,
+            }),
+            feet: Vec3::new(0.0, 0.5, 0.0),
+            ..run
+        };
+        let hang = Runner {
+            hang: Some(Hang {
+                dir: Vec3::NEG_X,
+                top: t.hang_drop,
+                ticks: 0,
+            }),
+            ..air(0.0)
+        };
+        vec![
+            ("stand", still),
+            ("run", run),
+            (
+                "crouch",
+                Runner {
+                    crouched: true,
+                    ..still
+                },
+            ),
+            (
+                "slide",
+                Runner {
+                    crouched: true,
+                    slide_ticks: 5,
+                    ..run
+                },
+            ),
+            ("rise", air(3.0)),
+            ("fall", air(-3.0)),
+            ("hang", hang),
+            ("vault", path(Move::Vault, 6)),
+            ("climb up", path(Move::Climb, 2)),
+            ("climb over", path(Move::Climb, 7)),
+            ("juke", act(ActionKind::Juke)),
+            (
+                "lunge",
+                // A dive: off the ground.
+                Runner {
+                    grounded: false,
+                    ..act(ActionKind::Lunge)
+                },
+            ),
+            ("recover", act(ActionKind::Recover)),
+            ("roll", act(ActionKind::Roll)),
+            ("stumble", act(ActionKind::Stumble)),
+        ]
+    }
+
+    /// Every joint angle, and the drop in metres.
+    fn values(p: &Pose) -> Vec<f32> {
+        let mut v = vec![p.lean, p.roll, p.drop, p.turn];
+        v.extend(p.arms.concat());
+        v.extend(p.legs.concat());
+        v.extend(p.ankles);
+        v
+    }
+
+    #[test]
+    fn every_move_flows_into_every_other() {
+        let t = tuning();
+        const DT: f32 = 1.0 / 60.0;
+        for (from, a) in every_move(&t) {
+            for (to, b) in every_move(&t) {
+                let mut blend = Blend::default();
+                let start = pose(&a, 0.25, &t);
+                for _ in 0..120 {
+                    blend.next(&a, start, DT);
+                }
+                let goal = pose(&b, 0.25, &t);
+                let mut before = blend.next(&a, start, DT);
+                let gap: Vec<f32> = values(&goal)
+                    .iter()
+                    .zip(values(&before))
+                    .map(|(g, s)| (g - s).abs())
+                    .collect();
+                for frame in 0..60 {
+                    let now = blend.next(&b, goal, DT);
+                    let steps = values(&now).into_iter().zip(values(&before));
+                    for (i, (n, was)) in steps.enumerate() {
+                        // Not the drop, which the floor may correct, or the turn.
+                        let most = if frame == 0 { 0.13 } else { 0.22 };
+                        assert!(
+                            i == 2 || i == 3 || (n - was).abs() <= most * gap[i] + 1e-3,
+                            "{from} to {to}: value {i} jumps {was} to {n} in frame {frame}"
+                        );
+                    }
+                    assert!((now.drop - before.drop).abs() < 0.15, "{from} to {to}");
+                    if b.grounded && b.path.is_none() {
+                        let floor = goal.lowest_ankle().min(ANKLE);
+                        assert!(now.lowest_ankle() > floor - 1e-3, "{from} to {to} sinks");
+                    }
+                    before = now;
+                }
+                for (n, g) in values(&before).iter().zip(values(&goal)) {
+                    assert!((n - g).abs() < 0.04, "{from} to {to}: {n} is not {g}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_flipped_facing_turns_the_body_round() {
+        let t = tuning();
+        let mut r = Runner {
+            grounded: true,
+            ..Runner::default()
+        };
         let mut blend = Blend::default();
-        for _ in 0..60 {
-            blend.next(&run, pose(&run, 0.0, &t), 1.0 / 60.0);
+        let p = pose(&r, 0.0, &t);
+        blend.next(&r, p, 1.0 / 60.0);
+        r.heading = 3.0;
+        let mut left = blend.next(&r, p, 1.0 / 60.0).turn;
+        assert!(left < -2.5, "still nearly the old way: {left}");
+        for _ in 0..20 {
+            let now = blend.next(&r, p, 1.0 / 60.0).turn;
+            assert!(now >= left, "one way round");
+            left = now;
         }
-        let goal = pose(&slide, 0.0, &t);
-        let first = blend.next(&slide, goal, 1.0 / 240.0);
-        assert!(first.drop < 0.15, "jumped to {}", first.drop);
-        let mut last = first;
-        for _ in 0..12 {
-            last = blend.next(&slide, goal, 1.0 / 60.0);
-        }
-        assert!((last.drop - goal.drop).abs() < 0.01, "at {}", last.drop);
+        assert!(left.abs() < 0.02, "{left}");
     }
 
     #[test]

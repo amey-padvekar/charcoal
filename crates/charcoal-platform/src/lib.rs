@@ -113,6 +113,8 @@ pub enum Key {
     Digit7,
     Digit8,
     Digit9,
+    Minus,
+    Equal,
 }
 
 impl Key {
@@ -154,6 +156,8 @@ impl Key {
             KeyCode::Digit7 => Key::Digit7,
             KeyCode::Digit8 => Key::Digit8,
             KeyCode::Digit9 => Key::Digit9,
+            KeyCode::Minus => Key::Minus,
+            KeyCode::Equal => Key::Equal,
             _ => return None,
         })
     }

@@ -18,6 +18,12 @@ const RED: [f32; 4] = [1.0, 0.25, 0.2, 1.0];
 
 /// Pieces snap to this grid, in metres.
 const GRID: f32 = 0.5;
+/// The top of the highest stack, in metres: two long walls.
+pub const MAX_HEIGHT: f32 = 6.0;
+/// Half the side of the smallest and the largest play area.
+const AREA: [f32; 2] = [5.0, 20.0];
+/// How far the mouse moves on the ground before a click is a drag.
+const DRAG_START: f32 = 0.25;
 /// Undo steps kept.
 const HISTORY: usize = 100;
 const MAX_PIECES: usize = 200;
@@ -93,6 +99,9 @@ pub enum Edit {
     Redo,
     /// The next CPU difficulty.
     Cpu,
+    /// The play area, 2 m less or more a side.
+    Smaller,
+    Larger,
     ViewLeft,
     ViewRight,
     Test,
@@ -112,10 +121,19 @@ pub enum Request {
 #[derive(Debug, Clone, Copy)]
 struct Grab {
     piece: usize,
-    /// From the mouse on the ground to the piece's centre.
+    /// Where the mouse was on the ground when it took hold.
+    start: Vec3,
+    /// From the mouse, at the height of the piece's bottom, to its centre.
     offset: Vec3,
     /// It has moved, so there is an undo step for the drag.
     moved: bool,
+}
+
+/// A place to put a piece: where, and the height it stands on.
+#[derive(Debug, Clone, Copy)]
+struct Spot {
+    at: Vec3,
+    floor: f32,
 }
 
 pub struct Editor {
@@ -131,6 +149,10 @@ pub struct Editor {
     hover: Option<usize>,
     /// Where the mouse points on the ground.
     ground: Option<Vec3>,
+    /// Where a click puts the next piece.
+    spot: Option<Spot>,
+    /// The mouse at the height of the hovered piece's bottom.
+    held: Vec3,
     grab: Option<Grab>,
     undo: Vec<Arena>,
     redo: Vec<Arena>,
@@ -192,6 +214,11 @@ fn snap(v: f32) -> f32 {
     (v / GRID).round() * GRID
 }
 
+/// Stacked heights add up without float noise.
+fn millimetres(v: f32) -> f32 {
+    (v * 1000.0).round() / 1000.0
+}
+
 /// Turns a piece by a quarter. Boxes swap sides, so they stay exact.
 fn turn(o: &mut Obstacle) {
     match &mut o.shape {
@@ -202,11 +229,79 @@ fn turn(o: &mut Obstacle) {
 
 /// `at` on the grid, with the whole piece inside the play area.
 fn fit(arena: &Arena, o: &Obstacle, at: Vec3) -> [f32; 3] {
-    let (Shape::Box { half } | Shape::Ramp { half }) = o.shape;
-    let (s, c) = o.yaw_deg.to_radians().sin_cos();
-    let reach = |a: f32, b: f32| (arena.bounds_half - (a * c).abs() - (b * s).abs()).max(0.0);
-    let (x, z) = (reach(half[0], half[2]), reach(half[2], half[0]));
+    let [x, z] = o.reach().map(|r| (arena.bounds_half - r).max(0.0));
     [snap(at.x).clamp(-x, x), o.at[1], snap(at.z).clamp(-z, z)]
+}
+
+/// How far above what it stands on a piece's bottom is (a slide bar hangs in
+/// the air). `None` for sizes the editor does not know.
+fn lift(o: &Obstacle) -> Option<f32> {
+    let [x, y, z] = o.half();
+    PIECES.iter().find_map(|(_, shape, height)| {
+        let (Shape::Box { half } | Shape::Ramp { half }) = *shape;
+        (half == [x, y, z] || half == [z, y, x]).then_some(height - half[1])
+    })
+}
+
+/// Where `o` goes at `spot`, unless that is too high.
+fn rest_at(arena: &Arena, o: &Obstacle, spot: Spot) -> Option<[f32; 3]> {
+    let half = o.half()[1];
+    let y = millimetres(spot.floor + lift(o).unwrap_or(0.0) + half);
+    let [x, _, z] = fit(arena, o, spot.at);
+    (y + half <= MAX_HEIGHT + 1e-3).then_some([x, y, z])
+}
+
+/// The piece a ray meets first, and the place on it or on the floor. There
+/// is no place on a ramp. `None` if it meets nothing.
+fn look(
+    from: Vec3,
+    dir: Vec3,
+    world: &StaticWorld,
+    pieces: &[Obstacle],
+) -> Option<(Option<usize>, Option<Spot>)> {
+    let hit = world.cast_ray(from, dir, 200.0)?;
+    let at = from + dir * hit.distance;
+    // Up to the first hit there is only the collider hit; 0 is the floor.
+    let piece = world
+        .colliders_on_ray(from, dir, hit.distance + 1e-3)
+        .into_iter()
+        .find_map(|c| c.checked_sub(1))
+        .filter(|&i| i < pieces.len());
+    let on_top = hit.normal.y > 0.5;
+    let spot = match piece {
+        None => Some(Spot { at, floor: 0.0 }),
+        Some(mut i) => {
+            // From the side: right above, on whatever is stacked there already.
+            while !on_top && let Some(up) = pieces.iter().position(|p| p.rests_on(&pieces[i])) {
+                i = up;
+            }
+            let o = &pieces[i];
+            matches!(o.shape, Shape::Box { .. }).then(|| Spot {
+                at: if on_top { at } else { Vec3::from(o.at) },
+                floor: o.top(),
+            })
+        }
+    };
+    Some((piece, spot))
+}
+
+/// Lets pieces fall whose support has gone, lowest first.
+fn settle(pieces: &mut [Obstacle]) {
+    let base = |o: &Obstacle| o.bottom() - lift(o).unwrap_or(0.0);
+    let mut order: Vec<usize> = (0..pieces.len()).collect();
+    order.sort_by(|&a, &b| base(&pieces[a]).total_cmp(&base(&pieces[b])));
+    for n in 0..order.len() {
+        let o = pieces[order[n]];
+        let Some(lift) = lift(&o) else { continue };
+        let floor = order[..n]
+            .iter()
+            .map(|&i| &pieces[i])
+            .filter(|b| matches!(b.shape, Shape::Box { .. }))
+            .filter(|b| b.top() <= base(&o) + 0.05 && o.overlaps(b))
+            .map(Obstacle::top)
+            .fold(0.0, f32::max);
+        pieces[order[n]].at[1] = millimetres(floor + lift + o.half()[1]);
+    }
 }
 
 impl Editor {
@@ -220,6 +315,8 @@ impl Editor {
             turns: 0,
             hover: None,
             ground: None,
+            spot: None,
+            held: Vec3::ZERO,
             grab: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -256,15 +353,37 @@ impl Editor {
     /// `world` is the edited arena's.
     pub fn point(&mut self, ray: Option<(Vec3, Vec3)>, world: &StaticWorld) {
         self.hover = None;
+        self.spot = None;
         self.ground = None;
         let Some((from, dir)) = ray.filter(|(_, dir)| dir.y < 0.0) else {
             return;
         };
-        let ground = from + dir * (-from.y / dir.y);
+        let at_height = |y: f32| from + dir * ((y - from.y) / dir.y);
+        let ground = at_height(0.0);
         self.ground = Some(ground);
-        if let Some(mut grab) = self.grab {
-            let piece = &self.arena.obstacles[grab.piece];
-            let at = fit(&self.arena, piece, ground + grab.offset);
+        if let Some(mut grab) = self.grab
+            && (grab.moved || ground.distance(grab.start) > DRAG_START)
+        {
+            self.hover = Some(grab.piece);
+            let piece = self.arena.obstacles[grab.piece];
+            // What it is dragged over, without the piece itself.
+            let mut rest = self.arena.obstacles.clone();
+            rest.remove(grab.piece);
+            let world = Arena {
+                obstacles: rest.clone(),
+                ..self.arena.clone()
+            };
+            let Ok(world) = world.world() else { return };
+            let Some((_, Some(mut spot))) = look(from, dir, &world, &rest) else {
+                return;
+            };
+            if spot.floor == 0.0 {
+                // It keeps its place under the mouse.
+                spot.at += grab.offset;
+            }
+            let Some(at) = rest_at(&self.arena, &piece, spot) else {
+                return;
+            };
             if at != piece.at {
                 if !grab.moved {
                     self.remember();
@@ -272,15 +391,20 @@ impl Editor {
                     self.grab = Some(grab);
                 }
                 self.arena.obstacles[grab.piece].at = at;
+                settle(&mut self.arena.obstacles);
             }
-            self.hover = Some(grab.piece);
-        } else if let Some(hit) = world.cast_ray(from, dir, 200.0) {
-            // Up to the first hit there is only the collider hit; 0 is the floor.
-            self.hover = world
-                .colliders_on_ray(from, dir, hit.distance + 1e-3)
-                .into_iter()
-                .find_map(|c| c.checked_sub(1))
-                .filter(|&i| i < self.arena.obstacles.len());
+        } else if let Some((piece, spot)) = look(from, dir, world, &self.arena.obstacles) {
+            self.hover = piece;
+            self.spot = spot;
+            if let (Some(i), None) = (piece, self.grab) {
+                self.held = at_height(self.arena.obstacles[i].bottom());
+            }
+        } else {
+            // Past the edge of the floor: the nearest place inside.
+            self.spot = Some(Spot {
+                at: ground,
+                floor: 0.0,
+            });
         }
     }
 
@@ -295,19 +419,32 @@ impl Editor {
         } else if let Some(piece) = self.hover {
             self.grab = Some(Grab {
                 piece,
-                offset: Vec3::from(self.arena.obstacles[piece].at) - ground,
+                start: ground,
+                offset: Vec3::from(self.arena.obstacles[piece].at) - self.held,
                 moved: false,
             });
-        } else if self.arena.obstacles.len() >= MAX_PIECES {
+        } else {
+            self.place();
+        }
+    }
+
+    /// The left button is up. A click on a piece that did not drag it stacks
+    /// the next one on it.
+    pub fn release(&mut self) {
+        if self.grab.take().is_some_and(|g| !g.moved) {
+            self.place();
+        }
+    }
+
+    fn place(&mut self) {
+        if self.arena.obstacles.len() >= MAX_PIECES {
             self.message = Some((format!("{MAX_PIECES} PIECES IS THE MOST"), RED));
         } else if let Some(o) = self.ghost() {
             self.remember();
             self.arena.obstacles.push(o);
+        } else {
+            self.message = Some(("NOTHING FITS ON TOP OF THAT".into(), RED));
         }
-    }
-
-    pub fn release(&mut self) {
-        self.grab = None;
     }
 
     /// Removes the piece under the mouse.
@@ -317,12 +454,13 @@ impl Editor {
         {
             self.remember();
             self.arena.obstacles.remove(i);
+            settle(&mut self.arena.obstacles);
         }
     }
 
     /// The piece a click would place, where it would go.
     pub fn ghost(&self) -> Option<Obstacle> {
-        if self.hover.is_some() {
+        if self.grab.is_some_and(|g| g.moved) {
             return None;
         }
         let (_, shape, height) = *PIECES.get(self.tool)?;
@@ -334,7 +472,7 @@ impl Editor {
         for _ in 0..self.turns {
             turn(&mut o);
         }
-        o.at = fit(&self.arena, &o, self.ground?);
+        o.at = rest_at(&self.arena, &o, self.spot?)?;
         Some(o)
     }
 
@@ -367,6 +505,7 @@ impl Editor {
                     turn(&mut o);
                     o.at = fit(&self.arena, &o, Vec3::from(o.at));
                     self.arena.obstacles[i] = o;
+                    settle(&mut self.arena.obstacles);
                 }
                 None => self.turns = (self.turns + 1) % 4,
             },
@@ -380,6 +519,8 @@ impl Editor {
                     Difficulty::Hard => Difficulty::Easy,
                 };
             }
+            Edit::Smaller => self.resize(-1.0),
+            Edit::Larger => self.resize(1.0),
             Edit::ViewLeft => self.arena.view = (self.arena.view + 3) % 4,
             Edit::ViewRight => self.arena.view = (self.arena.view + 1) % 4,
             Edit::Test | Edit::Save => {
@@ -394,6 +535,39 @@ impl Editor {
             Edit::Leave => unreachable!("handled above"),
         }
         None
+    }
+
+    /// Moves each edge of the play area out by `by` metres.
+    fn resize(&mut self, by: f32) {
+        let half = self.arena.bounds_half + by;
+        let inside = |x: f32, z: f32, room: [f32; 2]| {
+            x.abs() + room[0] <= half + 1e-3 && z.abs() + room[1] <= half + 1e-3
+        };
+        let why = if by < 0.0 && half < AREA[0] {
+            "THIS IS THE SMALLEST AREA"
+        } else if by > 0.0 && half > AREA[1] {
+            "THIS IS THE LARGEST AREA"
+        } else if !self
+            .arena
+            .obstacles
+            .iter()
+            .all(|o| inside(o.at[0], o.at[2], o.reach()))
+        {
+            "MOVE THE PIECES AWAY FROM THE EDGE FIRST"
+        } else if !self
+            .arena
+            .spawns
+            .iter()
+            .all(|s| inside(s[0], s[2], [START_MARGIN; 2]))
+        {
+            "MOVE THE STARTS AWAY FROM THE EDGE FIRST"
+        } else {
+            self.remember();
+            self.arena.bounds_half = half;
+            self.arena.floor_half += by;
+            return;
+        };
+        self.message = Some((why.into(), RED));
     }
 
     /// Goes one step back or forward in the history.
@@ -449,10 +623,14 @@ impl Editor {
             });
         };
         let name = crate::levels::shown_name(&self.arena);
+        let side = 2.0 * self.arena.bounds_half;
         let star = if self.unsaved() { " (NOT SAVED)" } else { "" };
         centred(
             0,
-            format!("{name}{star}   CPU: {}", self.arena.cpu.name()),
+            format!(
+                "{name}{star}   CPU: {}   AREA: {side} X {side} M",
+                self.arena.cpu.name()
+            ),
             WHITE,
         );
         if let Some((message, color)) = &self.message {
@@ -460,12 +638,12 @@ impl Editor {
         }
         centred(
             -3,
-            "CLICK: PLACE   DRAG: MOVE   RIGHT CLICK: DELETE   R: TURN   Z/Y: UNDO/REDO".into(),
+            "CLICK: PLACE/STACK  DRAG: MOVE  RIGHT CLICK: DELETE  R: TURN  Z/Y: UNDO/REDO".into(),
             DIM,
         );
         centred(
             -2,
-            "Q/E: VIEW   C: CPU LEVEL   SPACE: TEST   ENTER: SAVE   ESC: LEAVE".into(),
+            "Q/E: VIEW  C: CPU LEVEL  -/+: AREA  SPACE: TEST  ENTER: SAVE  ESC: LEAVE".into(),
             DIM,
         );
         let names = PIECES.iter().map(|p| p.0).chain(STARTS);
@@ -509,9 +687,10 @@ mod tests {
         assert_eq!(e.arena.obstacles.len(), 1);
         assert_eq!(e.arena.obstacles[0].at, [2.0, 0.6, -1.0], "on the grid");
 
-        // A click on a piece takes hold of it and places nothing.
+        // Dragging a piece moves it and stacks nothing.
         point(&mut e, 2.0, -1.0);
-        assert_eq!((e.highlight(), e.ghost()), (Some(0), None));
+        let above = e.ghost().map(|o| o.at[1]);
+        assert_eq!((e.highlight(), above), (Some(0), Some(1.8)));
         e.press();
         point(&mut e, 4.0, 3.0);
         point(&mut e, 5.0, 3.0);
@@ -545,6 +724,81 @@ mod tests {
             e.act(Edit::Redo);
         }
         assert!(e.arena.obstacles.is_empty() && e.undo.len() == 4);
+    }
+
+    #[test]
+    fn pieces_stack_and_fall_when_their_support_goes() {
+        let mut e = editor();
+        let heights =
+            |e: &Editor| -> Vec<f32> { e.arena.obstacles.iter().map(|o| o.at[1]).collect() };
+        for _ in 0..3 {
+            click(&mut e, 2.0, 2.0);
+        }
+        assert_eq!(heights(&e), [0.6, 1.8, 3.0]);
+        e.act(Edit::Tool(3));
+        click(&mut e, 2.0, 2.0);
+        assert_eq!(e.arena.obstacles.len(), 3, "6 m is the highest");
+        assert!(e.message.is_some());
+
+        // A click on the side of a lower one goes to the top of the stack.
+        e.act(Edit::Undo);
+        e.act(Edit::Tool(0));
+        let world = e.arena.world().unwrap();
+        e.point(
+            Some((Vec3::new(2.0, 1.0, 8.0), Vec3::new(0.0, -0.1, -1.0))),
+            &world,
+        );
+        assert_eq!(e.highlight(), Some(0));
+        e.press();
+        e.release();
+        assert_eq!(heights(&e), [0.6, 1.8, 3.0]);
+
+        // The lowest one goes; the others come down.
+        e.hover = Some(0);
+        e.delete();
+        assert_eq!(heights(&e), [0.6, 1.8]);
+        // Dragged off the stack, the top one lands on the floor; and back on.
+        point(&mut e, 2.0, 2.0);
+        e.press();
+        point(&mut e, -3.0, -3.0);
+        assert_eq!(e.arena.obstacles[1].at, [-3.0, 0.6, -3.0]);
+        point(&mut e, 2.0, 2.0);
+        e.release();
+        assert_eq!(heights(&e), [0.6, 1.8]);
+
+        // A slide bar keeps its gap; nothing goes on a ramp.
+        let mut e = editor();
+        e.act(Edit::Tool(1));
+        click(&mut e, 0.0, 0.0);
+        e.act(Edit::Tool(4));
+        click(&mut e, 0.0, 0.0);
+        assert_eq!(e.arena.obstacles[1].at[1], 1.5 + 1.25);
+        e.act(Edit::Tool(5));
+        click(&mut e, 5.0, 5.0);
+        click(&mut e, 5.0, 5.0);
+        assert_eq!(e.arena.obstacles.len(), 3);
+        assert_eq!(problem(&e.arena), None);
+    }
+
+    #[test]
+    fn the_area_grows_and_shrinks_around_what_is_there() {
+        let mut e = editor();
+        e.act(Edit::Smaller);
+        assert_eq!(e.arena.bounds_half, 8.0);
+        e.act(Edit::Smaller);
+        assert_eq!(e.arena.bounds_half, 7.0);
+        e.act(Edit::Smaller);
+        assert_eq!(e.arena.bounds_half, 7.0, "the starts are in the way");
+        for _ in 0..30 {
+            e.act(Edit::Larger);
+        }
+        assert_eq!((e.arena.bounds_half, e.arena.floor_half), (20.0, 20.5));
+        click(&mut e, 18.0, 0.0);
+        e.act(Edit::Smaller);
+        assert_eq!(e.arena.bounds_half, 20.0, "a piece is in the way");
+        assert_eq!(problem(&e.arena), None);
+        let text = ron::to_string(&e.arena).unwrap();
+        assert_eq!(Arena::from_ron(&text).unwrap(), e.arena);
     }
 
     #[test]

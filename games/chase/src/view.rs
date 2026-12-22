@@ -102,20 +102,31 @@ fn surface(ramp: &str) -> GlyphMaterial {
     }
 }
 
-/// The surface that shows which move an obstacle is for, from its size and
-/// the runner's limits. Tall walls and pillars stay plain stone.
-fn obstacle_surface(o: &Obstacle, t: &Tuning) -> (MaterialId, [f32; 4]) {
-    let half = match o.shape {
-        Shape::Ramp { .. } => return (MOSS, MOSS_COLOR),
-        Shape::Box { half } => half,
-    };
-    let (top, bottom) = (o.at[1] + half[1], o.at[1] - half[1]);
+/// The surface that shows which move an obstacle is for, from its size, what
+/// it is stacked with in `all`, and the runner's limits. Tall walls and
+/// pillars stay plain stone.
+fn obstacle_surface(o: &Obstacle, all: &[Obstacle], t: &Tuning) -> (MaterialId, [f32; 4]) {
+    if matches!(o.shape, Shape::Ramp { .. }) {
+        return (MOSS, MOSS_COLOR);
+    }
+    let half = o.half();
     let thin = 2.0 * half[0].min(half[2]) <= t.vault_max_depth;
-    if bottom > 0.1 {
-        (METAL, METAL_COLOR)
-    } else if thin && top <= t.vault_max_height {
+    let below = all.iter().find(|b| o.rests_on(b));
+    if o.bottom() > 0.1 && below.is_none() {
+        return (METAL, METAL_COLOR);
+    }
+    // A stack with no room to stand on the lower piece is one tall wall.
+    let stand = match below {
+        Some(b) if o.covers(b) => b.bottom(),
+        Some(b) => b.top(),
+        None => 0.0,
+    };
+    let height = o.top() - stand;
+    if all.iter().any(|a| a.rests_on(o) && a.covers(o)) {
+        (STONE, STONE_COLOR)
+    } else if thin && height <= t.vault_max_height {
         (WOOD, WOOD_COLOR)
-    } else if top <= t.climb_max_height {
+    } else if height <= t.climb_max_height {
         (MOSS, MOSS_COLOR)
     } else {
         (STONE, STONE_COLOR)
@@ -143,13 +154,19 @@ pub fn arena_parts(arena: &Arena, t: &Tuning) -> Vec<Part> {
         // Raised 1 cm so it never z-fights the floor; thinner than any step a runner notices.
         slab(arena.bounds_half, 0.01, 0.01, BOUNDS_COLOR),
     ];
-    parts.extend(arena.obstacles.iter().map(|o| obstacle_part(o, t)));
+    parts.extend(
+        arena
+            .obstacles
+            .iter()
+            .map(|o| obstacle_part(o, &arena.obstacles, t)),
+    );
     parts
 }
 
-pub fn obstacle_part(o: &Obstacle, t: &Tuning) -> Part {
+/// `o`, coloured as one of the obstacles `all`.
+pub fn obstacle_part(o: &Obstacle, all: &[Obstacle], t: &Tuning) -> Part {
     let c = o.collider();
-    let (material, color) = obstacle_surface(o, t);
+    let (material, color) = obstacle_surface(o, all, t);
     Part {
         mesh: mesh(&shape_faces(o.shape)),
         transform: Mat4::from_rotation_translation(c.rotation, c.position),
@@ -289,8 +306,7 @@ pub fn camera(arena: &Arena, yaw: f32) -> OrthoCamera {
 /// The level editor's camera: the whole floor, and always the same, whatever
 /// is placed, so nothing moves under the mouse.
 pub fn editor_camera(arena: &Arena, yaw: f32) -> OrthoCamera {
-    const TALLEST_PIECE: f32 = 3.0;
-    fit(Vec3::ZERO, arena.floor_half, TALLEST_PIECE, yaw)
+    fit(Vec3::ZERO, arena.floor_half, crate::editor::MAX_HEIGHT, yaw)
 }
 
 /// Frames the square floor region `half` around `center` (with everything up
@@ -602,7 +618,7 @@ mod tests {
                 .obstacles
                 .iter()
                 .find(|o| o.at[0] == x && o.at[2] == z);
-            obstacle_surface(o.unwrap(), &t).0
+            obstacle_surface(o.unwrap(), &arena.obstacles, &t).0
         };
         assert_eq!(at(0.0, 0.0), STONE, "the tall centre block");
         assert_eq!(at(10.0, -3.0), STONE, "a wall-run wall");
@@ -610,6 +626,24 @@ mod tests {
         assert_eq!(at(3.5, 2.5), MOSS, "a block to climb");
         assert_eq!(at(3.5, 0.5), MOSS, "the ramp onto it");
         assert_eq!(at(-3.0, 9.0), METAL, "a bar to slide under");
+    }
+
+    #[test]
+    fn stacked_pieces_show_what_the_stack_is_for() {
+        let t = Tuning::from_ron(crate::runner::TUNING).unwrap();
+        let piece = |half, y| Obstacle {
+            shape: Shape::Box { half },
+            at: [0.0, y, 0.0],
+            yaw_deg: 0.0,
+        };
+        let (low, block) = ([1.5, 0.6, 0.2], [2.0, 0.75, 2.0]);
+        let wall = [piece(low, 0.6), piece(low, 1.8)];
+        for o in &wall {
+            assert_eq!(obstacle_surface(o, &wall, &t).0, STONE, "too tall to vault");
+        }
+        let on_block = [piece(block, 0.75), piece(low, 2.1)];
+        assert_eq!(obstacle_surface(&on_block[0], &on_block, &t).0, MOSS);
+        assert_eq!(obstacle_surface(&on_block[1], &on_block, &t).0, WOOD);
     }
 
     #[test]
