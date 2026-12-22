@@ -5,9 +5,13 @@
 
 use charcoal_math::{Quat, Vec3};
 use charcoal_physics::{PhysicsError, StaticCollider, StaticShape, StaticWorld};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::cpu::Difficulty;
 
 pub const FORMAT_VERSION: u32 = 1;
+/// The largest floor half side: the CPU's map grows with its square.
+const MAX_FLOOR_HALF: f32 = 50.0;
 
 /// Floor slab thickness below y = 0.
 pub const FLOOR_DEPTH: f32 = 0.5;
@@ -17,7 +21,7 @@ pub const GREYBOX: &str = include_str!("../assets/arenas/greybox.ron");
 /// The M3 training course: one station per parkour move.
 pub const TRAINING: &str = include_str!("../assets/arenas/training.ron");
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Shape {
     /// Box with these half extents, centred on `at`.
     Box { half: [f32; 3] },
@@ -26,7 +30,7 @@ pub enum Shape {
     Ramp { half: [f32; 3] },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Obstacle {
     pub shape: Shape,
     pub at: [f32; 3],
@@ -35,7 +39,7 @@ pub struct Obstacle {
     pub yaw_deg: f32,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Arena {
     pub version: u32,
     pub name: String,
@@ -47,6 +51,9 @@ pub struct Arena {
     /// Starting camera view, `0..4`: 45 degrees plus 90 per step (ADR-0002).
     #[serde(default)]
     pub view: u8,
+    /// The CPU to beat here, which also places the level on the ladder.
+    #[serde(default)]
+    pub cpu: Difficulty,
     pub obstacles: Vec<Obstacle>,
 }
 
@@ -74,6 +81,11 @@ impl Arena {
                 "need 0 < bounds_half <= floor_half".into(),
             ));
         }
+        if arena.floor_half > MAX_FLOOR_HALF {
+            return Err(ArenaError::Invalid(format!(
+                "floor_half is more than {MAX_FLOOR_HALF}"
+            )));
+        }
         if arena.view >= 4 {
             return Err(ArenaError::Invalid(format!(
                 "view {} is not one of 0..4",
@@ -94,6 +106,9 @@ impl Arena {
                 return Err(ArenaError::Invalid(format!(
                     "obstacle {i} has a non-finite value"
                 )));
+            }
+            if half.iter().any(|h| *h <= 0.0) {
+                return Err(ArenaError::Invalid(format!("obstacle {i} has no size")));
             }
         }
         Ok(arena)

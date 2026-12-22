@@ -43,7 +43,8 @@ fn greybox_glyph_grid_matches_snapshot() {
     let arena = Arena::from_ron(GREYBOX).unwrap();
     let world = arena.world().unwrap();
 
-    let mut instances: Vec<Instance> = view::arena_parts(&arena)
+    let tuning = Tuning::from_ron(TUNING).unwrap();
+    let mut instances: Vec<Instance> = view::arena_parts(&arena, &tuning)
         .into_iter()
         .map(|p| Instance {
             mesh: gpu.add_mesh(&p.mesh),
@@ -72,7 +73,6 @@ fn greybox_glyph_grid_matches_snapshot() {
         .iter()
         .map(|m| gpu.add_mesh(m))
         .collect();
-    let tuning = Tuning::from_ron(TUNING).unwrap();
     for (f, speed) in feet.iter().zip([tuning.sprint_speed, 0.0]) {
         let r = Runner {
             feet: *f,

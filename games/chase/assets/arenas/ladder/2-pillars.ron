@@ -1,0 +1,25 @@
+// Ladder, normal: pillars to dodge around, with bars to slide under.
+(
+    version: 1,
+    name: "Pillars",
+    cpu: Normal,
+    bounds_half: 9.0,
+    floor_half: 9.5,
+    spawns: [(-7.0, 0.0, -7.0), (7.0, 0.0, 7.0)],
+    obstacles: [
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (-4.0, 1.25, -4.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (0.0, 1.25, -4.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (4.0, 1.25, -4.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (-4.0, 1.25, 0.0)),
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (0.0, 0.75, 0.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (4.0, 1.25, 0.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (-4.0, 1.25, 4.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (0.0, 1.25, 4.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (4.0, 1.25, 4.0)),
+        // Slide bars and vault walls near the edges.
+        (shape: Box(half: (1.5, 0.15, 0.3)), at: (2.0, 1.25, -7.0)),
+        (shape: Box(half: (1.5, 0.15, 0.3)), at: (-2.0, 1.25, 7.0)),
+        (shape: Box(half: (1.5, 0.6, 0.2)), at: (7.0, 0.6, -2.0)),
+        (shape: Box(half: (1.5, 0.6, 0.2)), at: (-7.0, 0.6, 2.0)),
+    ],
+)

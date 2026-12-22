@@ -21,6 +21,7 @@ Decided with the project owner: running is the default and walking is held (2026
 
 - **Run by default:** the keys, the d-pad and a full stick push run at full speed. In the sim running is still the sprint bit, so replays keep their meaning.
 - **Following walls:** pushing slantwise into a wall runs along it at full speed, so one key follows the diagonal walls.
+- **Obstacle colours show the move:** brown vaults, green climbs or is a ramp, purple is slid under, grey is tall (wall-run, or grab where the top is in reach).
 - **Two players on one keyboard** run into keyboard ghosting: many keyboards cannot register several held keys at once. Gamepads are the main couch setup and the keyboard is the fallback.
 
 ## Status

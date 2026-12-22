@@ -8,7 +8,8 @@ use charcoal_math::{Mat4, Quat, Vec2, Vec3};
 use charcoal_physics::StaticWorld;
 use charcoal_renderer::{GlyphMaterial, Line, MaterialId, MeshData, OrthoCamera, Sun};
 
-use crate::arena::{Arena, FLOOR_DEPTH, Shape};
+use crate::arena::{Arena, FLOOR_DEPTH, Obstacle, Shape};
+use crate::runner::Tuning;
 
 /// Runner stand-in: an upright capsule.
 pub const RUNNER_RADIUS: f32 = 0.3;
@@ -27,13 +28,23 @@ const LIGHT_DIR: Vec3 = Vec3::new(-0.5, -1.0, -0.25);
 
 const FLOOR_COLOR: [f32; 4] = [0.05, 0.055, 0.07, 1.0];
 const BOUNDS_COLOR: [f32; 4] = [0.16, 0.17, 0.2, 1.0];
-const OBSTACLE_COLOR: [f32; 4] = [0.55, 0.56, 0.6, 1.0];
+// Muted, and away from the runners' orange and blue.
+const STONE_COLOR: [f32; 4] = [0.55, 0.56, 0.6, 1.0];
+const WOOD_COLOR: [f32; 4] = [0.62, 0.5, 0.3, 1.0];
+const MOSS_COLOR: [f32; 4] = [0.36, 0.6, 0.38, 1.0];
+const METAL_COLOR: [f32; 4] = [0.66, 0.4, 0.62, 1.0];
 
 /// Glyph materials, in the order [`glyph_materials`] lists them.
 pub const GROUND: MaterialId = MaterialId(1);
 pub const STONE: MaterialId = MaterialId(2);
 pub const RUNNER: MaterialId = MaterialId(3);
 pub const MARKER: MaterialId = MaterialId(4);
+/// Vaulted over: low and thin.
+pub const WOOD: MaterialId = MaterialId(5);
+/// Climbed or walked onto: blocks and ramps.
+pub const MOSS: MaterialId = MaterialId(6);
+/// Slid under: raised bars.
+pub const METAL: MaterialId = MaterialId(7);
 
 /// Glyph materials for the glyph look (TS_ENGINE_LOOK.md §4, §5).
 pub fn glyph_materials() -> Vec<GlyphMaterial> {
@@ -73,7 +84,42 @@ pub fn glyph_materials() -> Vec<GlyphMaterial> {
             effect: true,
             exposure: 3.0,
         },
+        surface(".,:-~=+*"),
+        surface(".,'`:;\"*^v%&"),
+        surface(".:-=xX#"),
     ]
+}
+
+/// A world surface with its own texture.
+fn surface(ramp: &str) -> GlyphMaterial {
+    GlyphMaterial {
+        ramp: ramp.into(),
+        character: false,
+        edges: true,
+        background: 0.22,
+        effect: false,
+        exposure: 1.5,
+    }
+}
+
+/// The surface that shows which move an obstacle is for, from its size and
+/// the runner's limits. Tall walls and pillars stay plain stone.
+fn obstacle_surface(o: &Obstacle, t: &Tuning) -> (MaterialId, [f32; 4]) {
+    let half = match o.shape {
+        Shape::Ramp { .. } => return (MOSS, MOSS_COLOR),
+        Shape::Box { half } => half,
+    };
+    let (top, bottom) = (o.at[1] + half[1], o.at[1] - half[1]);
+    let thin = 2.0 * half[0].min(half[2]) <= t.vault_max_depth;
+    if bottom > 0.1 {
+        (METAL, METAL_COLOR)
+    } else if thin && top <= t.vault_max_height {
+        (WOOD, WOOD_COLOR)
+    } else if top <= t.climb_max_height {
+        (MOSS, MOSS_COLOR)
+    } else {
+        (STONE, STONE_COLOR)
+    }
 }
 
 /// One mesh to upload and where to draw it.
@@ -85,7 +131,7 @@ pub struct Part {
 }
 
 /// Floor slab, the play-area plate on top of it, then every obstacle in file order.
-pub fn arena_parts(arena: &Arena) -> Vec<Part> {
+pub fn arena_parts(arena: &Arena, t: &Tuning) -> Vec<Part> {
     let slab = |half: f32, thick: f32, top: f32, color| Part {
         mesh: mesh(&box_faces(Vec3::new(half, thick / 2.0, half))),
         transform: Mat4::from_translation(Vec3::new(0.0, top - thick / 2.0, 0.0)),
@@ -97,16 +143,19 @@ pub fn arena_parts(arena: &Arena) -> Vec<Part> {
         // Raised 1 cm so it never z-fights the floor; thinner than any step a runner notices.
         slab(arena.bounds_half, 0.01, 0.01, BOUNDS_COLOR),
     ];
-    parts.extend(arena.obstacles.iter().map(|o| {
-        let c = o.collider();
-        Part {
-            mesh: mesh(&shape_faces(o.shape)),
-            transform: Mat4::from_rotation_translation(c.rotation, c.position),
-            color: OBSTACLE_COLOR,
-            material: STONE,
-        }
-    }));
+    parts.extend(arena.obstacles.iter().map(|o| obstacle_part(o, t)));
     parts
+}
+
+pub fn obstacle_part(o: &Obstacle, t: &Tuning) -> Part {
+    let c = o.collider();
+    let (material, color) = obstacle_surface(o, t);
+    Part {
+        mesh: mesh(&shape_faces(o.shape)),
+        transform: Mat4::from_rotation_translation(c.rotation, c.position),
+        color,
+        material,
+    }
 }
 
 pub fn runner_mesh() -> MeshData {
@@ -133,6 +182,17 @@ pub fn ring_mesh() -> MeshData {
         })
         .collect();
     mesh(&faces)
+}
+
+/// A flat arrowhead just outside the height ring, pointing along +X: turned
+/// by a runner's heading, it shows which way the runner faces.
+pub fn pointer_mesh() -> MeshData {
+    let (base, tip, half) = (RUNNER_RADIUS + 0.3, RUNNER_RADIUS + 0.95, 0.35);
+    mesh(&[vec![
+        Vec3::new(tip, 0.0, 0.0),
+        Vec3::new(base, 0.0, -half),
+        Vec3::new(base, 0.0, half),
+    ]])
 }
 
 /// Where to draw a runner's height ring: on the first surface below its
@@ -224,6 +284,13 @@ pub fn sun(arena: &Arena) -> Sun {
 /// At `yaw` (a view's, or one between views while orbiting; ADR-0002).
 pub fn camera(arena: &Arena, yaw: f32) -> OrthoCamera {
     fit(Vec3::ZERO, arena.floor_half, top(arena), yaw)
+}
+
+/// The level editor's camera: the whole floor, and always the same, whatever
+/// is placed, so nothing moves under the mouse.
+pub fn editor_camera(arena: &Arena, yaw: f32) -> OrthoCamera {
+    const TALLEST_PIECE: f32 = 3.0;
+    fit(Vec3::ZERO, arena.floor_half, TALLEST_PIECE, yaw)
 }
 
 /// Frames the square floor region `half` around `center` (with everything up
@@ -527,21 +594,41 @@ mod tests {
     }
 
     #[test]
+    fn surfaces_show_the_move_an_obstacle_is_for() {
+        let t = Tuning::from_ron(crate::runner::TUNING).unwrap();
+        let arena = Arena::from_ron(GREYBOX).unwrap();
+        let at = |x: f32, z: f32| {
+            let o = arena
+                .obstacles
+                .iter()
+                .find(|o| o.at[0] == x && o.at[2] == z);
+            obstacle_surface(o.unwrap(), &t).0
+        };
+        assert_eq!(at(0.0, 0.0), STONE, "the tall centre block");
+        assert_eq!(at(10.0, -3.0), STONE, "a wall-run wall");
+        assert_eq!(at(-1.5, -4.0), WOOD, "a thin wall to vault");
+        assert_eq!(at(3.5, 2.5), MOSS, "a block to climb");
+        assert_eq!(at(3.5, 0.5), MOSS, "the ramp onto it");
+        assert_eq!(at(-3.0, 9.0), METAL, "a bar to slide under");
+    }
+
+    #[test]
     fn overlay_edges_lie_on_the_meshes() {
         let arena = Arena::from_ron(GREYBOX).unwrap();
         let world = arena.world().unwrap();
-        let corners: Vec<Vec3> = arena_parts(&arena)
-            .iter()
-            .enumerate()
-            // Part 1 is the play-area plate, which has no collider.
-            .filter(|(i, _)| *i != 1)
-            .flat_map(|(_, p)| {
-                p.mesh
-                    .positions()
-                    .map(|v| p.transform.transform_point3(v))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let corners: Vec<Vec3> =
+            arena_parts(&arena, &Tuning::from_ron(crate::runner::TUNING).unwrap())
+                .iter()
+                .enumerate()
+                // Part 1 is the play-area plate, which has no collider.
+                .filter(|(i, _)| *i != 1)
+                .flat_map(|(_, p)| {
+                    p.mesh
+                        .positions()
+                        .map(|v| p.transform.transform_point3(v))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
         for line in collider_lines(&world) {
             for end in [line.a, line.b] {
                 assert!(
@@ -572,6 +659,31 @@ mod tests {
         );
         // Off the arena: nothing below.
         assert!(height_ring(&world, Vec3::new(20.0, 0.0, 0.0)).is_none());
+    }
+
+    #[test]
+    fn the_editor_camera_points_where_the_mouse_is() {
+        let arena = Arena::from_ron(crate::arena::GREYBOX).unwrap();
+        for view in 0..4 {
+            let camera = editor_camera(&arena, crate::runner::view_yaw(view));
+            let spot = Vec3::new(3.0, 0.0, -5.5);
+            let p = camera.view_proj(1.6).project_point3(spot);
+            let at = [(p.x + 1.0) / 2.0, (1.0 - p.y) / 2.0];
+            let (from, dir) = camera.ray(at, 1.6);
+            let ground = from + dir * (-from.y / dir.y);
+            assert!(ground.distance(spot) < 1e-2, "view {view}: {ground}");
+        }
+    }
+
+    #[test]
+    fn pointer_faces_up_and_points_ahead() {
+        let mut r = crate::runner::Runner::at(Vec3::ZERO);
+        r.heading = 1.0;
+        let points: Vec<Vec3> = pointer_mesh().positions().collect();
+        let normal = (points[1] - points[0]).cross(points[2] - points[0]);
+        assert!(normal.y > 0.0, "faces down");
+        let tip = Quat::from_rotation_y(r.heading) * points[0];
+        assert!(tip.normalize().dot(crate::runner::forward(&r)) > 0.999);
     }
 
     #[test]

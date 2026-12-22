@@ -175,6 +175,14 @@ impl OrthoCamera {
         // DirectX depth convention (0..1), which wgpu uses.
         orthographic(-w, w, -h, h, Self::NEAR, Self::FAR) * self.view()
     }
+
+    /// The ray (start and unit direction) through a spot on screen, `at`
+    /// being 0..1 from the left and from the top.
+    pub fn ray(&self, at: [f32; 2], aspect: f32) -> (Vec3, Vec3) {
+        let back = self.view_proj(aspect).inverse();
+        let near = back.project_point3(Vec3::new(2.0 * at[0] - 1.0, 1.0 - 2.0 * at[1], 0.0));
+        (near, -self.toward_eye())
+    }
 }
 
 /// Perspective camera at `eye`, looking at `target`.

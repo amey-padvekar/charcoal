@@ -1,0 +1,25 @@
+// Ladder, hard: long walls to run along, with low walls in the gaps.
+(
+    version: 1,
+    name: "The Walls",
+    cpu: Hard,
+    bounds_half: 10.0,
+    floor_half: 10.5,
+    spawns: [(-8.0, 0.0, -8.0), (8.0, 0.0, 8.0)],
+    obstacles: [
+        // Two lanes, open at both ends, with a vault wall through the middle.
+        (shape: Box(half: (0.25, 1.5, 3.0)), at: (-4.5, 1.5, -2.0)),
+        (shape: Box(half: (0.25, 1.5, 3.0)), at: (4.5, 1.5, 2.0)),
+        (shape: Box(half: (3.0, 1.5, 0.25)), at: (2.0, 1.5, -4.5)),
+        (shape: Box(half: (3.0, 1.5, 0.25)), at: (-2.0, 1.5, 4.5)),
+        (shape: Box(half: (0.2, 0.6, 1.5)), at: (0.0, 0.6, 0.0)),
+        // Blocks and a pillar pair in the free corners.
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (7.0, 0.75, -7.0)),
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (-7.0, 0.75, 7.0)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (2.0, 1.25, 1.5)),
+        (shape: Box(half: (0.5, 1.25, 0.5)), at: (-2.0, 1.25, -1.5)),
+        // Slide bars on the outside lanes.
+        (shape: Box(half: (0.3, 0.15, 1.5)), at: (-3.0, 1.25, -7.5)),
+        (shape: Box(half: (0.3, 0.15, 1.5)), at: (3.0, 1.25, 7.5)),
+    ],
+)

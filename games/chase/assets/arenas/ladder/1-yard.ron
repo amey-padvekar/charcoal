@@ -1,0 +1,21 @@
+// Ladder, easy: open ground, low walls to vault and blocks to climb.
+(
+    version: 1,
+    name: "The Yard",
+    cpu: Easy,
+    bounds_half: 9.0,
+    floor_half: 9.5,
+    spawns: [(-6.5, 0.0, -6.5), (6.5, 0.0, 6.5)],
+    obstacles: [
+        // Vault walls around the middle.
+        (shape: Box(half: (0.2, 0.6, 1.5)), at: (-2.5, 0.6, 0.0)),
+        (shape: Box(half: (0.2, 0.6, 1.5)), at: (2.5, 0.6, 0.0)),
+        (shape: Box(half: (1.5, 0.6, 0.2)), at: (0.0, 0.6, -3.0)),
+        (shape: Box(half: (1.5, 0.6, 0.2)), at: (0.0, 0.6, 3.0)),
+        // Climb blocks in the free corners, one with a ramp.
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (6.0, 0.75, -5.0)),
+        (shape: Ramp(half: (1.0, 0.75, 1.0)), at: (6.0, 0.75, -3.0), yaw_deg: 180.0),
+        (shape: Box(half: (1.0, 0.75, 1.0)), at: (-6.0, 0.75, 5.0)),
+        (shape: Ramp(half: (1.0, 0.75, 1.0)), at: (-6.0, 0.75, 3.0)),
+    ],
+)

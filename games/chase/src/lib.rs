@@ -8,8 +8,10 @@
 
 pub mod arena;
 pub mod cpu;
+pub mod editor;
 pub mod first_person;
 pub mod hud;
+pub mod levels;
 pub mod mannequin;
 pub mod menu;
 pub mod nav;
@@ -19,6 +21,7 @@ pub mod runner;
 pub mod runner_cam;
 pub mod sound;
 pub mod tag;
+pub mod tutorial;
 pub mod view;
 
 use charcoal_core::{Checksum, InputFrame, Pcg32, Simulation};
@@ -135,6 +138,12 @@ impl ChaseSim {
         s.tagged = false;
         s.near = false;
         s.near_flash = 0;
+    }
+
+    /// Practice: makes runner `chaser` the chaser and puts both back on the spawns.
+    pub fn set_roles(&mut self, chaser: u8) {
+        self.state.game.chaser = chaser;
+        self.reset_runners();
     }
 
     /// Starts the match over (the series score stays), or resets practice.

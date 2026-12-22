@@ -6,6 +6,7 @@ use charcoal_renderer::Text;
 
 use crate::cpu::Difficulty;
 use crate::hud::clock;
+use crate::levels::Row;
 use crate::profile::Profile;
 use crate::rules::Rules;
 use crate::runner::{CROUCH_BIT, JUMP_BIT};
@@ -15,6 +16,12 @@ pub enum Screen {
     Title,
     /// Choosing how good the CPU is.
     Cpu,
+    /// The level ladder.
+    Levels,
+    /// Choosing a level to edit.
+    EditList,
+    /// In the level editor, which handles its own input.
+    Editing,
     Controllers,
     Records,
     Playing,
@@ -26,14 +33,20 @@ pub enum Screen {
 pub enum Command {
     /// Start a new match or series, against the CPU if a difficulty is given.
     Start(Rules, Option<Difficulty>),
-    /// Start the current match over.
+    /// Play this ladder level, by its place on the ladder.
+    Level(usize),
+    /// Edit one of the player's levels, by its place in `own`, or a new one.
+    Edit(Option<usize>),
+    /// Start the tutorial.
+    Tutorial,
+    /// Start the current match, or the tutorial, over.
     Restart,
     Quit,
 }
 
 /// The controls (`main.rs` maps them), shown before a CPU match, on pause and
 /// on the controllers screen.
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 8] = [
     "            P1       P2       PAD   ",
     "RUN         WASD     ARROWS   STICK ",
     "WALK        L SHIFT  R SHIFT  LIGHT ",
@@ -41,6 +54,7 @@ const KEYS: [&str; 7] = [
     "DUCK/SLIDE  C        R CTRL   EAST  ",
     "DIVE/DODGE  F        R ALT    WEST  ",
     "TURN VIEW   Q E      -        L1 R1 ",
+    "KEY STYLE   T        T        -     ",
 ];
 
 const MODES: [(&str, Rules); 4] = [
@@ -50,8 +64,19 @@ const MODES: [(&str, Rules); 4] = [
     ("SERIES, BEST OF 5", Rules::series(5)),
 ];
 /// The title items after the modes.
-const EXTRAS: [&str; 4] = ["VS CPU", "CONTROLLERS", "RECORDS", "QUIT"];
-const PAUSE: [&str; 4] = ["RESUME", "RESTART MATCH", "CONTROLLERS", "QUIT TO TITLE"];
+const EXTRAS: [&str; 7] = [
+    "TUTORIAL",
+    "LADDER",
+    "LEVEL EDITOR",
+    "VS CPU",
+    "CONTROLLERS",
+    "RECORDS",
+    "QUIT",
+];
+const PAUSE: [&str; 4] = ["RESUME", "RESTART", "CONTROLLERS", "QUIT TO TITLE"];
+
+/// Levels on the ladder screen at once.
+const LEVELS_SHOWN: usize = 12;
 
 const UP: u8 = 1;
 const DOWN: u8 = 2;
@@ -80,6 +105,10 @@ pub struct Menu {
     players: Vec<(usize, usize)>,
     /// Pads connected last frame.
     connected: Vec<usize>,
+    /// The ladder.
+    pub levels: Vec<Row>,
+    /// The names of the player's own levels.
+    pub own: Vec<String>,
 }
 
 impl Menu {
@@ -91,6 +120,8 @@ impl Menu {
             held: 0,
             players: Vec::new(),
             connected: Vec::new(),
+            levels: Vec::new(),
+            own: Vec::new(),
         }
     }
 
@@ -101,6 +132,32 @@ impl Menu {
     /// The player (0 or 1) a pad plays.
     pub fn player(&self, pad: usize) -> Option<usize> {
         self.players.iter().find(|p| p.0 == pad).map(|p| p.1)
+    }
+
+    /// Back to the title screen, when the tutorial is over.
+    pub fn title(&mut self) {
+        self.go(Screen::Title);
+    }
+
+    /// The ladder, at the first level still to beat.
+    pub fn ladder(&mut self) {
+        self.go(Screen::Levels);
+        self.selected = self.levels.iter().position(|l| !l.beaten).unwrap_or(0);
+    }
+
+    /// Into the level editor, also back from testing a level.
+    pub fn editing(&mut self) {
+        self.go(Screen::Editing);
+    }
+
+    /// From the editor to playing the level in it.
+    pub fn test(&mut self) {
+        self.go(Screen::Playing);
+    }
+
+    /// Out of the editor, to the levels to edit.
+    pub fn edit_list(&mut self) {
+        self.go(Screen::EditList);
     }
 
     fn go(&mut self, screen: Screen) {
@@ -138,8 +195,10 @@ impl Menu {
         let items = match self.screen {
             Screen::Title => MODES.len() + EXTRAS.len(),
             Screen::Cpu => Difficulty::ALL.len(),
+            Screen::Levels => self.levels.len().max(1),
             Screen::Paused => PAUSE.len(),
-            Screen::Playing | Screen::Controllers | Screen::Records => 1,
+            Screen::EditList => 1 + self.own.len(),
+            Screen::Playing | Screen::Editing | Screen::Controllers | Screen::Records => 1,
         };
         if hit(UP) {
             self.selected = (self.selected + items - 1) % items;
@@ -187,6 +246,27 @@ impl Menu {
                     return Some(Command::Start(Rules::QUICK, Some(difficulty)));
                 }
             }
+            Screen::Editing => {}
+            Screen::EditList => {
+                if hit(ESCAPE | BACK) {
+                    self.go(Screen::Title);
+                } else if hit(CONFIRM | START) {
+                    let own = self.selected.checked_sub(1);
+                    self.go(Screen::Editing);
+                    return Some(Command::Edit(own));
+                }
+            }
+            Screen::Levels => {
+                if hit(ESCAPE | BACK) {
+                    self.go(Screen::Title);
+                } else if hit(CONFIRM | START) {
+                    let level = self.selected;
+                    if self.levels.get(level).is_some_and(|l| !l.locked) {
+                        self.go(Screen::Playing);
+                        return Some(Command::Level(level));
+                    }
+                }
+            }
             Screen::Records => {
                 if hit(ESCAPE | START | BACK | CONFIRM) {
                     self.go(Screen::Title);
@@ -202,9 +282,15 @@ impl Menu {
                         return Some(Command::Start(*rules, None));
                     }
                     match self.selected - MODES.len() {
-                        0 => self.go(Screen::Cpu),
-                        1 => self.controllers(),
-                        2 => self.go(Screen::Records),
+                        0 => {
+                            self.go(Screen::Playing);
+                            return Some(Command::Tutorial);
+                        }
+                        1 => self.ladder(),
+                        2 => self.edit_list(),
+                        3 => self.go(Screen::Cpu),
+                        4 => self.controllers(),
+                        5 => self.go(Screen::Records),
                         _ => return Some(Command::Quit),
                     }
                 }
@@ -259,7 +345,7 @@ impl Menu {
         // Below the match panel and its messages.
         let top = 8;
         let list: Vec<&str> = match self.screen {
-            Screen::Playing => return out,
+            Screen::Playing | Screen::Editing => return out,
             Screen::Title => {
                 line(top, "C H A R C O A L".into(), WHITE);
                 MODES.iter().map(|m| m.0).chain(EXTRAS).collect()
@@ -268,9 +354,47 @@ impl Menu {
                 line(top, "VS CPU: QUICK MATCH".into(), WHITE);
                 Difficulty::ALL.iter().map(|d| d.name()).collect()
             }
+            Screen::EditList => {
+                line(top, "LEVEL EDITOR".into(), WHITE);
+                let first = self.selected.saturating_sub(LEVELS_SHOWN - 1);
+                let names = std::iter::once("NEW LEVEL").chain(self.own.iter().map(String::as_str));
+                let shown = names.enumerate().skip(first).take(LEVELS_SHOWN);
+                for (row, (i, name)) in shown.enumerate() {
+                    let on = i == self.selected;
+                    let (a, b) = if on { ('>', '<') } else { (' ', ' ') };
+                    let color = if on { WHITE } else { DIM };
+                    line(top + 2 + row as i32, format!("{a} {name:<17} {b}"), color);
+                }
+                return out;
+            }
             Screen::Paused => {
                 line(top, "PAUSED".into(), WHITE);
                 PAUSE.to_vec()
+            }
+            Screen::Levels => {
+                line(top, "LADDER: BEAT THE CPU TO GO ON".into(), WHITE);
+                // As many as fit, around the selected one.
+                let first = self.selected.saturating_sub(LEVELS_SHOWN - 1);
+                let shown = self.levels.iter().enumerate().skip(first);
+                for (row, (i, l)) in shown.take(LEVELS_SHOWN).enumerate() {
+                    let on = i == self.selected;
+                    let (a, b) = if on { ('>', '<') } else { (' ', ' ') };
+                    let state = match (l.beaten, l.locked) {
+                        (true, _) => "BEATEN",
+                        (_, true) => "LOCKED",
+                        _ => "",
+                    };
+                    let s = format!(
+                        "{a} {:>2} {:<16} {:<6} {state:<6} {b}",
+                        i + 1,
+                        l.name,
+                        l.difficulty.name()
+                    );
+                    line(top + 2 + row as i32, s, if on { WHITE } else { DIM });
+                }
+                let last = top + 3 + self.levels.len().min(LEVELS_SHOWN) as i32;
+                line(last, "JUMP: PLAY   CROUCH: BACK".into(), DIM);
+                return out;
             }
             Screen::Records => {
                 line(top, "RECORDS".into(), WHITE);
@@ -404,6 +528,12 @@ mod tests {
         for _ in 0..MODES.len() {
             tap(&mut m, stick(0, -127));
         }
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), Some(Command::Tutorial));
+        assert_eq!(m.screen(), Screen::Playing);
+        m.title();
+        for _ in 0..MODES.len() + 3 {
+            tap(&mut m, stick(0, -127));
+        }
         assert_eq!(tap(&mut m, button(JUMP_BIT)), None);
         assert_eq!(m.screen(), Screen::Cpu);
         tap(&mut m, stick(0, 127));
@@ -413,6 +543,59 @@ mod tests {
         m.go(Screen::Cpu);
         assert_eq!(escape(&mut m), None);
         assert_eq!(m.screen(), Screen::Title);
+    }
+
+    #[test]
+    fn the_ladder_plays_only_open_levels() {
+        let row = |beaten, locked| Row {
+            name: "THE LONGEST NAME".into(),
+            difficulty: Difficulty::Normal,
+            beaten,
+            locked,
+        };
+        let mut m = Menu::new(Screen::Title);
+        m.levels = vec![row(true, false), row(false, false), row(false, true)];
+        for _ in 0..=MODES.len() {
+            tap(&mut m, stick(0, -127));
+        }
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), None);
+        assert_eq!((m.screen(), m.selected), (Screen::Levels, 1));
+        let shown = m.text(40, [WHITE; 2], &Profile::default());
+        assert!(shown.iter().all(|t| t.col >= 0), "fits: {shown:?}");
+        tap(&mut m, stick(0, -127));
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), None, "locked");
+        assert_eq!(m.screen(), Screen::Levels);
+        tap(&mut m, stick(0, 127));
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), Some(Command::Level(1)));
+        assert_eq!(m.screen(), Screen::Playing);
+
+        // A long ladder scrolls to the selected level.
+        m.levels = vec![row(true, false); 30];
+        m.levels.push(row(false, false));
+        m.ladder();
+        let shown = m.text(40, [WHITE; 2], &Profile::default());
+        assert!(shown.iter().any(|t| t.text.contains("> 31")), "{shown:?}");
+        assert!(shown.len() < 16);
+    }
+
+    #[test]
+    fn the_editor_opens_a_new_or_an_own_level() {
+        let mut m = Menu::new(Screen::Title);
+        m.own = vec!["LEVEL 1".into(), "LEVEL 2".into()];
+        for _ in 0..MODES.len() + 2 {
+            tap(&mut m, stick(0, -127));
+        }
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), None);
+        assert_eq!(m.screen(), Screen::EditList);
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), Some(Command::Edit(None)));
+        assert_eq!(m.screen(), Screen::Editing);
+        // The editor's keys are not the menu's.
+        assert_eq!(escape(&mut m), None);
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), None);
+        assert_eq!(m.screen(), Screen::Editing);
+        m.edit_list();
+        tap(&mut m, stick(0, 127));
+        assert_eq!(tap(&mut m, button(JUMP_BIT)), Some(Command::Edit(Some(1))));
     }
 
     #[test]

@@ -12,11 +12,14 @@ use charcoal_math::Vec3;
 
 use crate::SimState;
 use crate::nav::{COST_STEP, Nav, UNREACHED};
+use serde::{Deserialize, Serialize};
+
 use crate::rules::Phase;
 use crate::runner::{ACTION_BIT, ActionKind, CROUCH_BIT, JUMP_BIT, Runner, SPRINT_BIT, view_basis};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Difficulty {
+    #[default]
     Easy,
     Normal,
     Hard,

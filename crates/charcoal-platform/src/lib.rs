@@ -13,7 +13,7 @@ use raw_window_handle::{
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, WindowId};
@@ -98,8 +98,21 @@ pub enum Key {
     F,
     V,
     M,
+    T,
     ControlRight,
     AltRight,
+    R,
+    Y,
+    Z,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
 }
 
 impl Key {
@@ -126,14 +139,27 @@ impl Key {
             KeyCode::KeyF => Key::F,
             KeyCode::KeyV => Key::V,
             KeyCode::KeyM => Key::M,
+            KeyCode::KeyT => Key::T,
             KeyCode::ControlRight => Key::ControlRight,
             KeyCode::AltRight => Key::AltRight,
+            KeyCode::KeyR => Key::R,
+            KeyCode::KeyY => Key::Y,
+            KeyCode::KeyZ => Key::Z,
+            KeyCode::Digit1 => Key::Digit1,
+            KeyCode::Digit2 => Key::Digit2,
+            KeyCode::Digit3 => Key::Digit3,
+            KeyCode::Digit4 => Key::Digit4,
+            KeyCode::Digit5 => Key::Digit5,
+            KeyCode::Digit6 => Key::Digit6,
+            KeyCode::Digit7 => Key::Digit7,
+            KeyCode::Digit8 => Key::Digit8,
+            KeyCode::Digit9 => Key::Digit9,
             _ => return None,
         })
     }
 
-    fn bit(self) -> u32 {
-        1 << self as u32
+    fn bit(self) -> u64 {
+        1 << self as u64
     }
 }
 
@@ -143,7 +169,22 @@ pub use gamepad::{Button, Gamepad};
 /// Which tracked keys are held right now.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Keyboard {
-    down: u32,
+    down: u64,
+}
+
+/// The mouse this frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mouse {
+    /// How far it moved since the last frame (+x right, +y down).
+    pub moved: [f32; 2],
+    /// Where it is in the window: 0..1 from the left and from the top.
+    /// `None` outside the window.
+    pub at: Option<[f32; 2]>,
+    /// The left button is held.
+    pub left: bool,
+    /// Buttons that went down since the last frame, even if already up again.
+    pub left_pressed: bool,
+    pub right_pressed: bool,
 }
 
 impl Keyboard {
@@ -189,9 +230,8 @@ pub trait App {
     /// Drawable size changed, in physical pixels. May be 0 when minimized.
     fn resized(&mut self, width: u32, height: u32);
     /// Called once per displayed frame, with the keys held and each
-    /// connected gamepad, in the order they connected. `mouse` is how far the
-    /// mouse moved since the last frame (+x right, +y down).
-    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad], mouse: [f32; 2]) -> Flow;
+    /// connected gamepad, in the order they connected.
+    fn frame(&mut self, keys: &Keyboard, pads: &[Gamepad], mouse: &Mouse) -> Flow;
 }
 
 /// Opens the window and runs `app` until it exits or the window closes.
@@ -203,7 +243,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Box<dyn Error>> {
         app,
         window: None,
         keys: Keyboard::default(),
-        mouse: [0.0; 2],
+        mouse: Mouse::default(),
         pads: gamepad::Pads::new(),
         error: None,
     };
@@ -220,7 +260,7 @@ struct Runner<A> {
     app: A,
     window: Option<Window>,
     keys: Keyboard,
-    mouse: [f32; 2],
+    mouse: Mouse,
     pads: gamepad::Pads,
     error: Option<Box<dyn Error>>,
 }
@@ -261,6 +301,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
             // Released keys are missed while unfocused; drop them so nothing sticks.
             WindowEvent::Focused(false) => {
                 self.keys = Keyboard::default();
+                self.mouse = Mouse {
+                    at: self.mouse.at,
+                    ..Mouse::default()
+                };
                 // Here too: an unfocused window may not get another frame.
                 if let Some(w) = &self.window {
                     w.capture_mouse(false);
@@ -279,13 +323,34 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     self.keys.set(key, state == ElementState::Pressed);
                 }
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(w) = &self.window {
+                    let (width, height) = w.size();
+                    let share = |v: f64, size: u32| (v / f64::from(size.max(1))) as f32;
+                    self.mouse.at = Some([share(position.x, width), share(position.y, height)]);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => self.mouse.at = None,
+            WindowEvent::MouseInput { state, button, .. } => {
+                let down = state == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => {
+                        self.mouse.left = down;
+                        self.mouse.left_pressed |= down;
+                    }
+                    MouseButton::Right => self.mouse.right_pressed |= down,
+                    _ => {}
+                }
+            }
             WindowEvent::RedrawRequested => {
                 self.pads.poll();
-                if self
-                    .app
-                    .frame(&self.keys, &self.pads.now, std::mem::take(&mut self.mouse))
-                    == Flow::Exit
-                {
+                let mouse = self.mouse;
+                self.mouse = Mouse {
+                    at: mouse.at,
+                    left: mouse.left,
+                    ..Mouse::default()
+                };
+                if self.app.frame(&self.keys, &self.pads.now, &mouse) == Flow::Exit {
                     event_loop.exit();
                 }
             }
@@ -295,8 +360,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event {
-            self.mouse[0] += x as f32;
-            self.mouse[1] += y as f32;
+            self.mouse.moved[0] += x as f32;
+            self.mouse.moved[1] += y as f32;
         }
     }
 

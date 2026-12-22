@@ -31,6 +31,9 @@ pub struct Record {
 pub struct Profile {
     version: u32,
     pub players: [Record; 2],
+    /// Ids of the ladder levels player 1 has beaten (`levels::Level::id`).
+    #[serde(default)]
+    pub beaten: Vec<String>,
 }
 
 impl Default for Profile {
@@ -38,6 +41,7 @@ impl Default for Profile {
         Profile {
             version: VERSION,
             players: [Record::default(); 2],
+            beaten: Vec::new(),
         }
     }
 }
@@ -49,6 +53,15 @@ impl Profile {
             return Err(format!("version {} is not {VERSION}", p.version));
         }
         Ok(p)
+    }
+
+    /// Marks a ladder level beaten. Returns whether that is new.
+    pub fn beat(&mut self, level: &str) -> bool {
+        let new = !self.beaten.iter().any(|b| b == level);
+        if new {
+            self.beaten.push(level.into());
+        }
+        new
     }
 
     /// Takes in one tick of a match. Records count when a chase ends, wins
@@ -177,9 +190,15 @@ mod tests {
         let mut p = Profile::default();
         p.players[1].matches = 4;
         p.players[0].fastest_tag = Some(150);
+        assert!(p.beat("built-in/yard") && !p.beat("built-in/yard"));
         save(&path, &p).unwrap();
         save(&path, &p).unwrap(); // replaces the old file on Windows too
         assert_eq!(load(&path).unwrap(), p);
+
+        // A profile from before the ladder still loads.
+        let record = "(matches:4,series:0,fastest_tag:None,best_streak:0,near_misses:0)";
+        let old = format!("(version:1,players:({record},{record}))");
+        assert_eq!(Profile::from_ron(&old).unwrap().players[1].matches, 4);
 
         // A broken file and one from another version are both kept.
         for (i, text) in ["half a pro", "(version: 99, players: [])"]
